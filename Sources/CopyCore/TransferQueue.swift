@@ -117,7 +117,7 @@ public actor TransferQueue {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
                 }
                 let result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control) { value in
-                    Task { await self.reportProgress(id: id, value: value) }
+                    Task { self.reportProgress(id: id, value: value) }
                 }
                 guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
                 jobs[i].results[entry.id] = result

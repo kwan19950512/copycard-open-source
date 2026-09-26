@@ -4,9 +4,11 @@ import PackageDescription
 let package = Package(
     name: "CopyCard",
     platforms: [.macOS(.v14)],
-    products: [.library(name: "CopyCore", targets: ["CopyCore"])],
+    products: [.library(name: "CopyCore", targets: ["CopyCore"]), .executable(name: "CopyCard", targets: ["CopyApp"])],
     targets: [
         .target(name: "CopyCore"),
-        .testTarget(name: "CopyCoreTests", dependencies: ["CopyCore"])
+        .executableTarget(name: "CopyApp", dependencies: ["CopyCore"]),
+        .testTarget(name: "CopyCoreTests", dependencies: ["CopyCore"]),
+        .testTarget(name: "CopyAppTests", dependencies: ["CopyApp", "CopyCore"])
     ]
 )

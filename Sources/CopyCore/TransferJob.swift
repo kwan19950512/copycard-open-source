@@ -26,4 +26,7 @@ public struct QueueSnapshot: Sendable {
     public var jobs: [TransferJob]
     public var progress: [UUID: CopyProgress]
     public var persistenceError: String?
+    public init(jobs: [TransferJob], progress: [UUID: CopyProgress], persistenceError: String?) {
+        self.jobs = jobs; self.progress = progress; self.persistenceError = persistenceError
+    }
 }

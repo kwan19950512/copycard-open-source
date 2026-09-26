@@ -1,0 +1,121 @@
+import SwiftUI
+import AppKit
+
+struct WorkspaceView: View {
+    @ObservedObject var workspace: WorkspaceModel
+    @ObservedObject var app: AppModel
+    @ObservedObject private var registry: WindowRegistry
+    init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "externaldrive.badge.checkmark").foregroundStyle(.blue)
+                Text("拷卡").font(.headline)
+                Spacer()
+                Button { app.openWindow(location: workspace.left.location) } label: { Label("新窗口", systemImage: "plus.square") }
+                if workspace.right != nil {
+                    Button("拆成两个窗口") { app.split(workspace) }
+                } else {
+                    Menu("并排浏览") {
+                        Button("在右侧打开当前目录") { workspace.right = BrowserModel(location: workspace.left.location); workspace.right?.refresh() }
+                        ForEach(registry.workspaces.filter { $0.id != workspace.id && $0.right == nil }) { other in
+                            Button("合并：\(other.left.location.lastPathComponent)") { app.merge(workspace, other: other) }
+                        }
+                    }
+                }
+            }.padding(12).background(.bar)
+            Divider()
+            HSplitView {
+                BrowserView(browser: workspace.left, app: app)
+                if let right = workspace.right { BrowserView(browser: right, app: app) }
+            }
+            Divider()
+            HStack {
+                Image(systemName: "list.bullet.rectangle")
+                Text(app.snapshot.jobs.isEmpty ? "暂无任务 · 复制时会完整校验每个文件" : "\(app.snapshot.jobs.count) 项任务")
+                Spacer()
+            }.font(.callout).foregroundStyle(.secondary).padding(12).background(.bar)
+        }
+        .alert("操作未完成", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
+            Button("知道了") { app.error = nil }
+        } message: { Text(app.error ?? "") }
+    }
+}
+
+struct BrowserView: View {
+    @ObservedObject var browser: BrowserModel
+    @ObservedObject var app: AppModel
+    @State private var volumes: [URL] = []
+    @State private var newFolder = false
+    @State private var folderName = "新建文件夹"
+    var body: some View {
+        HSplitView {
+            List {
+                Section("常用位置") {
+                    sidebar("个人文件夹", "house", FileManager.default.homeDirectoryForCurrentUser)
+                    sidebar("桌面", "desktopcomputer", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"))
+                    sidebar("文稿", "doc", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents"))
+                    sidebar("下载", "arrow.down.circle", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
+                    Button("选择其他位置…") { chooseLocation() }.buttonStyle(.plain)
+                }
+                Section("设备") { ForEach(volumes, id: \.self) { sidebar($0.lastPathComponent.isEmpty ? "系统磁盘" : $0.lastPathComponent, "externaldrive", $0) } }
+                if !app.recent.isEmpty {
+                    Section("最近位置") { ForEach(app.recent, id: \.self) { sidebar($0.lastPathComponent, "clock", $0) } }
+                }
+            }.listStyle(.sidebar).frame(minWidth: 145, idealWidth: 165, maxWidth: 220)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button { browser.back() } label: { Image(systemName: "chevron.left") }.help("返回")
+                    Button { browser.forward() } label: { Image(systemName: "chevron.right") }.help("前进")
+                    Button { browser.navigate(browser.location.deletingLastPathComponent()) } label: { Image(systemName: "arrow.up") }.help("上一级")
+                    Text(browser.location.lastPathComponent).font(.headline).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Picker("视图", selection: $browser.mode) {
+                        Image(systemName: "square.grid.2x2").tag(BrowserMode.icons)
+                        Image(systemName: "rectangle.split.3x1").tag(BrowserMode.columns)
+                    }.pickerStyle(.segmented).frame(width: 80).labelsHidden()
+                    Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                    Button { newFolder = true } label: { Image(systemName: "folder.badge.plus") }.help("新建文件夹")
+                }.buttonStyle(.borderless).padding(12)
+                Text(browser.location.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 8)
+                Divider()
+                if let error = browser.error {
+                    ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
+                } else if browser.mode == .icons {
+                    IconBrowser(browser: browser)
+                } else { ColumnBrowser(browser: browser) }
+                Divider()
+                HStack {
+                    Text(browser.selected.isEmpty ? "\(browser.items.count) 项" : "已选 \(browser.selectionCount) 项 · \(bytesLabel(browser.selectionBytes))")
+                        .fontWeight(browser.selected.isEmpty ? .regular : .semibold)
+                    Spacer()
+                    Text("可用 \(bytesLabel(browser.freeBytes))").foregroundStyle(.secondary)
+                    if browser.mode == .icons { Slider(value: $browser.iconSize, in: 32...112).frame(width: 75).help("图标大小") }
+                }.font(.caption).padding(10)
+            }.frame(minWidth: 300)
+        }
+        .onAppear { reloadVolumes() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reloadVolumes() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reloadVolumes(); browser.refresh() }
+        .alert("新建文件夹", isPresented: $newFolder) {
+            TextField("文件夹名称", text: $folderName)
+            Button("创建") {
+                do {
+                    guard !folderName.isEmpty, !folderName.contains("/"), folderName != ".", folderName != ".." else { return }
+                    try FileManager.default.createDirectory(at: browser.location.appendingPathComponent(folderName), withIntermediateDirectories: false)
+                    browser.refresh()
+                } catch { app.error = error.localizedDescription }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+    private func sidebar(_ name: String, _ icon: String, _ url: URL) -> some View {
+        Button { browser.navigate(url); app.remember(url) } label: { Label(name, systemImage: icon).lineLimit(1) }.buttonStyle(.plain)
+    }
+    private func chooseLocation() {
+        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
+        if panel.runModal() == .OK, let url = panel.url { browser.navigate(url); app.remember(url) }
+    }
+    private func reloadVolumes() { volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [] }
+}
