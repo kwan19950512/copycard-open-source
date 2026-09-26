@@ -13,6 +13,11 @@ import CopyCore
     @Published var draft: TransferJob?
     @Published var draftPreflight: PreflightResult?
     @Published var preparing = false
+    @Published var acceptingDraft = false
+    @Published var copiedSources: [URL] = []
+    var copiedPasteboardChange = -1
+    var preparationTask: Task<Void, Never>?
+    var hasDraftActivity: Bool { preparing || draft != nil || acceptingDraft }
     @Published var queueExpanded = false
     var preparationID = UUID()
     let power = PowerGuard()

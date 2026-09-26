@@ -19,10 +19,69 @@ final class TransferInteractionTests: XCTestCase {
         XCTAssertEqual(job.state, .pending); XCTAssertEqual(job.manifest.totalBytes, 3)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
     }
-    func testDragNeverMovesSource() async throws {
+    func testPreparingNeverMovesSource() async throws {
         let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         _ = try await TransferActions().prepare(sources: [source], destination: target)
         XCTAssertEqual(try String(contentsOf: source), "abc")
+    }
+    @MainActor func testCancelPreparationCannotRestorePreview() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        app.prepare(sources: [source], destination: target)
+        let task = app.preparationTask
+        app.cancelDraft()
+        await task?.value
+        XCTAssertNil(app.draft); XCTAssertNil(app.draftPreflight); XCTAssertFalse(app.preparing)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+        let snapshot = await app.queue!.snapshot()
+        XCTAssertTrue(snapshot.jobs.isEmpty)
+    }
+    @MainActor func testNewPreparationDoesNotReplaceCurrentPreview() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        app.queueExpanded = true
+        app.prepare(sources: [source], destination: target)
+        XCTAssertFalse(app.queueExpanded, "Do not crowd the browser with both preview and expanded history")
+        await app.preparationTask?.value
+        let id = try XCTUnwrap(app.draft?.id)
+        app.prepare(sources: [source], destination: root)
+        await app.preparationTask?.value
+        XCTAssertEqual(app.draft?.id, id); XCTAssertEqual(app.draft?.destination, target)
+        XCTAssertNotNil(app.error)
+        app.cancelDraft()
+        XCTAssertNil(app.draft)
+    }
+    @MainActor func testCancelRetargetCannotRestorePreviewOrChangeQueuedJob() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        let job = try await TransferActions().prepare(sources: [source], destination: target)
+        try await app.queue!.enqueue(job)
+        app.draft = job
+        app.retargetDraft(to: root.appendingPathComponent("other"))
+        let task = app.preparationTask
+        app.cancelDraft(); await task?.value
+        XCTAssertNil(app.draft)
+        let saved = await app.queue!.snapshot()
+        XCTAssertEqual(saved.jobs.first?.destination, target)
+    }
+    @MainActor func testCopiedSelectionSurvivesNavigation() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        let browser = BrowserModel(location: source.deletingLastPathComponent())
+        browser.selected = [source]
+        let pasteboard = NSPasteboard.withUniqueName()
+        app.copySelection(browser, pasteboard: pasteboard)
+        browser.navigate(target)
+        XCTAssertEqual(app.copiedSources, [source]); XCTAssertTrue(browser.selected.isEmpty)
+        app.clearCopiedSelection(pasteboard: pasteboard)
+        XCTAssertTrue(app.copiedSources.isEmpty)
+    }
+    func testSameLocationPasteRejectedBeforePreview() async throws {
+        let (root, source, _) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await TransferActions().prepare(sources: [source], destination: source.deletingLastPathComponent())
+            XCTFail("Pasting onto itself must not create a draft")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("原位置")) }
     }
     func testBatchConflictRetargetPreservesRelativePaths() async throws {
         let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }

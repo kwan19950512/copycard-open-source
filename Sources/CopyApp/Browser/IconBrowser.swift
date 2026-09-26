@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 struct IconBrowser: View {
     @ObservedObject var browser: BrowserModel
@@ -20,15 +19,6 @@ struct IconBrowser: View {
                         .accessibilityElement(children: .combine).accessibilityLabel(item.name)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { browser.select([item.url]) }
-                        .onDrag {
-                            let urls = browser.selected.contains(item.url) ? Array(browser.selected) : [item.url]
-                            browser.select(Set(urls)); return FileTransferPayload.provider(urls: urls)
-                        }
-                        .onDrop(of: [FileTransferPayload.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
-                            guard item.isDirectory else { return false }
-                            Task { let urls = await FileTransferPayload.read(providers); if !urls.isEmpty { app.prepare(sources: urls, destination: item.url) } }
-                            return true
-                        }
                         .onTapGesture(count: 2) { if item.isDirectory { browser.navigate(item.url) } else { NSWorkspace.shared.open(item.url) } }
                         .onTapGesture {
                             var selected = NSEvent.modifierFlags.contains(.command) ? browser.selected : []

@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 import CopyCore
 
 struct WorkspaceView: View {
@@ -26,6 +25,19 @@ struct WorkspaceView: View {
                     }.fixedSize()
                 }
             }.padding(12).background(.bar)
+            if !app.copiedSources.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.on.clipboard").foregroundStyle(.blue)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("已复制待粘贴：" + app.copiedSources.map(\.lastPathComponent).joined(separator: "、"))
+                            .fontWeight(.medium).lineLimit(1)
+                        Text("现在打开目标文件夹，点击“粘贴到这里”。尚未写入文件。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("清除待粘贴") { app.clearCopiedSelection() }
+                }.padding(12).background(Color.accentColor.opacity(0.07))
+            }
             Divider()
             HSplitView {
                 BrowserView(browser: workspace.left, app: app)
@@ -38,13 +50,20 @@ struct WorkspaceView: View {
                 }
             }
             Divider()
-            if app.preparing { ProgressView("正在统计所选文件…").padding(12) }
+            if app.preparing && app.draft == nil {
+                HStack {
+                    ProgressView("正在准备拷贝预览，尚未写入文件…").controlSize(.small)
+                    Spacer()
+                    Button("取消准备") { app.cancelDraft() }.keyboardShortcut(.cancelAction)
+                }.padding(12)
+            }
             if let job = app.draft { TransferPreview(job: job, app: app) }
             TaskQueueView(app: app)
         }
         .alert("操作未完成", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
             Button("知道了") { app.error = nil }
         } message: { Text(app.error ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in app.refreshClipboardSelection() }
     }
 }
 
@@ -64,13 +83,15 @@ struct BrowserView: View {
                     sidebar("桌面", "desktopcomputer", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"))
                     sidebar("文稿", "doc", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents"))
                     sidebar("下载", "arrow.down.circle", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
-                    Button("选择其他位置…") { chooseLocation() }.buttonStyle(.plain)
+                    Button { chooseLocation() } label: {
+                        Label("选择其他位置…", systemImage: "folder")
+                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
                 Section("设备") {
                     ForEach(volumes, id: \.self) { volume in
                         HStack {
                             sidebar(volume.path == "/" ? "系统磁盘" : volume.lastPathComponent, "externaldrive", volume)
-                            Spacer(minLength: 0)
                             if (try? volume.resourceValues(forKeys: [.volumeIsEjectableKey]).volumeIsEjectable) == true {
                                 Button { app.eject(volume) } label: { Image(systemName: "eject") }.buttonStyle(.borderless).help("手动推出")
                             }
@@ -98,16 +119,25 @@ struct BrowserView: View {
                 Text(browser.location.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 8)
                 Divider()
-                HStack {
-                    Button("复制所选") { app.copySelection(browser) }.disabled(browser.selected.isEmpty)
-                    Button("粘贴到这里") { app.paste(into: browser.location) }
-                    Button("拷贝到…") { chooseDestination() }.disabled(browser.selected.isEmpty)
-                    Menu("更多") {
-                        Button("拷贝当前文件夹…") { chooseDestination(currentFolder: true) }
-                        Button("全选") { browser.select(Set(browser.items.map(\.url))) }
-                    }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Button { app.copySelection(browser) } label: { Label("复制所选", systemImage: "doc.on.doc") }
+                            .buttonStyle(.borderedProminent).disabled(browser.selected.isEmpty)
+                            .help("记住所选内容，然后前往目标文件夹（⌘C）")
+                        Button { app.paste(into: browser.location) } label: { Label("粘贴到这里", systemImage: "doc.on.clipboard") }
+                            .buttonStyle(.borderedProminent).disabled(app.hasDraftActivity)
+                            .help("为当前文件夹生成拷贝预览，不立即写入（⌘V）")
+                        Spacer(minLength: 0)
+                    }.controlSize(.regular)
+                    HStack {
+                        Button("选择目标拷贝…") { chooseDestination() }.disabled(browser.selected.isEmpty || app.hasDraftActivity)
+                        Menu("更多") {
+                            Button("拷贝当前文件夹…") { chooseDestination(currentFolder: true) }.disabled(app.hasDraftActivity)
+                            Button("全选") { browser.select(Set(browser.items.map(\.url))) }
+                        }.fixedSize()
+                        Spacer(minLength: 0)
+                    }
                     AIEntryButton(browser: browser, app: app, review: $aiReview, preparing: $preparingAI)
-                    Spacer(minLength: 0)
                 }.controlSize(.small).padding(.horizontal, 12).padding(.vertical, 8)
                 if let error = browser.error {
                     ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
@@ -123,11 +153,6 @@ struct BrowserView: View {
                     if browser.mode == .icons { Slider(value: $browser.iconSize, in: 32...112).frame(width: 75).help("图标大小") }
                 }.font(.caption).padding(10)
             }.frame(minWidth: 300)
-                .onDrop(of: [FileTransferPayload.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
-                    let destination = browser.location
-                    Task { let urls = await FileTransferPayload.read(providers); if !urls.isEmpty { app.prepare(sources: urls, destination: destination) } }
-                    return true
-                }
         }
         .onAppear { reloadVolumes() }
         .sheet(item: $aiReview) { AIReviewView(model: $0, app: app) }
@@ -146,7 +171,12 @@ struct BrowserView: View {
         }
     }
     private func sidebar(_ name: String, _ icon: String, _ url: URL) -> some View {
-        Button { browser.navigate(url); app.remember(url) } label: { Label(name, systemImage: icon).lineLimit(1) }.buttonStyle(.plain)
+        Button { browser.navigate(url); app.remember(url) } label: {
+            Label(name, systemImage: icon).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .listRowBackground(browser.location.standardizedFileURL == url.standardizedFileURL ? Color.accentColor.opacity(0.16) : Color.clear)
     }
     private func chooseLocation() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false

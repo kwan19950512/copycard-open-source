@@ -19,13 +19,12 @@ struct TaskQueueView: View {
             if let error = app.snapshot.persistenceError { Text(error).foregroundStyle(.red).padding(8) }
             if app.queueExpanded {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 10) {
                         ForEach(app.snapshot.jobs) { job in
                             TaskRow(job: job, progress: app.snapshot.progress[job.id], app: app)
-                            Divider()
                         }
-                    }
-                }.frame(minHeight: 110, maxHeight: 250)
+                    }.padding(10)
+                }.frame(minHeight: 150, maxHeight: 310)
             }
         }
     }
@@ -45,20 +44,21 @@ private struct TaskRow: View {
             HStack {
                 Image(systemName: job.state == .completed ? "checkmark.circle.fill" : (job.state == .needsAttention ? "exclamationmark.triangle" : "doc.on.doc"))
                     .foregroundStyle(job.state == .completed ? Color.green : .accentColor)
-                Text(job.manifest.selections.map { $0.root.lastPathComponent }.joined(separator: "、")).fontWeight(.medium).lineLimit(1)
-                Text(job.state.label).foregroundStyle(.secondary)
+                Text(job.state.label).fontWeight(.semibold)
+                Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes))").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if job.state == .running || job.state == .queued {
                     Button("暂停") { app.perform { try await $0.pause(id: job.id) } }
-                } else if job.state != .completed {
+                } else if job.state != .completed && job.state != .cancelled {
                     Button(job.state == .pending ? "开始" : "继续 / 重试") { app.startJobs([job.id]) }
                 }
                 if job.state != .completed && job.state != .cancelled {
-                    Button("取消") { app.perform { try await $0.cancel(id: job.id) } }
+                    Button("取消任务", role: .cancel) { app.perform { try await $0.cancel(id: job.id) } }
+                        .help("停止此任务，保留已经写入的文件")
                 }
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }
             }
-            Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes)) → \(job.destination.path)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            TransferRouteView(job: job)
             if let progress {
                 ProgressView(value: progress.jobWorkCompleted, total: max(1, progress.jobWorkTotal))
                 Text("本次已校验 \(progress.verifiedFiles) / \(progress.totalFiles) 个文件 · \(job.problemCount) 项待处理").font(.caption).foregroundStyle(.secondary)
@@ -88,7 +88,8 @@ private struct TaskRow: View {
                 }.controlSize(.small)
                 ConflictView(job: job)
             }
-        }.padding(12)
+        }.padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)))
         .onChange(of: progress?.bytes) { _, bytes in
             guard let progress, let bytes else { return }
             let key = progress.phase.rawValue + progress.relativePath

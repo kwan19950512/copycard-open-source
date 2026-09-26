@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ColumnBrowser: View {
     @ObservedObject var browser: BrowserModel
@@ -30,12 +29,6 @@ private struct DirectoryColumn: View {
                 Spacer(minLength: 0)
                 if item.isDirectory { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
             }.tag(item.url)
-            .onDrag { FileTransferPayload.provider(urls: browser.selected.contains(item.url) ? Array(browser.selected) : [item.url]) }
-            .onDrop(of: [FileTransferPayload.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
-                guard item.isDirectory else { return false }
-                Task { let urls = await FileTransferPayload.read(providers); if !urls.isEmpty { app.prepare(sources: urls, destination: item.url) } }
-                return true
-            }
         }.listStyle(.plain)
         .task(id: url) { items = (try? await Task.detached { try BrowserModel.readDirectory(url) }.value) ?? [] }
         .onChange(of: selection) { _, urls in
