@@ -54,13 +54,7 @@ final class SecureDirectory {
     private var handles: [(Int32, URL, FileFingerprint)] = []
     var fd: Int32 { handles.last!.0 }
     init(root: URL, subdirectory: String = "") throws {
-        let originalAncestor = try PathSafety.existingAncestor(root).standardizedFileURL
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard realpath(originalAncestor.path, &buffer) != nil else { throw posixFailure() }
-        // Foundation canonicalization keeps /var; descriptor traversal needs /private/var.
-        let ancestor = URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
-        let suffix = root.standardizedFileURL.pathComponents.dropFirst(originalAncestor.pathComponents.count)
-        let canonical = suffix.reduce(ancestor) { $0.appendingPathComponent($1) }
+        let canonical = try PathSafety.directoryWithoutLinks(root)
         let all = canonical.pathComponents.dropFirst() + subdirectory.split(separator: "/").map(String.init)
         var path = URL(fileURLWithPath: "/", isDirectory: true)
         let rootFD = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)

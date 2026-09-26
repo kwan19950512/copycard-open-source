@@ -8,6 +8,7 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var manifest: CopyManifest
     public var destination: URL
     public var destinationVolume: VolumeInfo
+    public var destinationAnchor: DestinationAnchor?
     public var algorithm: HashAlgorithm
     public var state: JobState = .pending
     public var results: [UUID: FileCopyResult] = [:]
@@ -20,6 +21,7 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var problemCount: Int { results.values.filter { !$0.status.verified }.count }
     public init(manifest: CopyManifest, destination: URL, destinationVolume: VolumeInfo, algorithm: HashAlgorithm = .xxh64) {
         self.manifest = manifest; self.destination = destination; self.destinationVolume = destinationVolume; self.algorithm = algorithm
+        destinationAnchor = try? DestinationAnchor.capture(destination)
     }
 }
 public struct QueueSnapshot: Sendable {

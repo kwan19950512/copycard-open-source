@@ -13,6 +13,7 @@ struct TransferActions {
         try await Task.detached {
             var updated = job
             updated.destination = destination; updated.destinationVolume = try VolumeInspector().inspect(destination)
+            updated.destinationAnchor = try DestinationAnchor.capture(destination)
             updated.state = .pending; updated.results = [:]; updated.message = nil
             updated.reportStatus = .pending; updated.reportPaths = []; updated.reportMessage = nil
             return updated

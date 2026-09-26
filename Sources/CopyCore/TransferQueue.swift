@@ -38,6 +38,7 @@ public actor TransferQueue {
         guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
         guard !jobs.contains(where: { $0.id == job.id }) else { throw CopyProblem.invalid("任务已存在") }
         var pending = job; pending.state = .pending
+        if pending.destinationAnchor == nil { pending.destinationAnchor = try DestinationAnchor.capture(pending.destination) }
         jobs.append(pending)
         do { try persist() } catch { jobs.removeAll { $0.id == job.id }; throw error }
     }
@@ -46,7 +47,12 @@ public actor TransferQueue {
         let ids = batch.map(\.id)
         guard Set(ids).count == ids.count, !jobs.contains(where: { ids.contains($0.id) }) else { throw CopyProblem.invalid("分组任务重复") }
         let previous = jobs
-        jobs.append(contentsOf: batch.map { job in var pending = job; pending.state = .pending; return pending })
+        let pending = try batch.map { job -> TransferJob in
+            var pending = job; pending.state = .pending
+            if pending.destinationAnchor == nil { pending.destinationAnchor = try DestinationAnchor.capture(pending.destination) }
+            return pending
+        }
+        jobs.append(contentsOf: pending)
         do { try persist() } catch { jobs = previous; emit(); throw error }
     }
     public func start(ids: [UUID]) throws {
@@ -75,6 +81,8 @@ public actor TransferQueue {
     public func regenerateReport(id: UUID) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .running else { return }
         do {
+            guard let anchor = jobs[i].destinationAnchor else { throw CopyProblem.invalid("旧任务缺少目录身份，不能直接向目标补存报告") }
+            try anchor.validate()
             let currentTarget = try inspect(jobs[i].destination)
             guard currentTarget.id == jobs[i].destinationVolume.id, !currentTarget.id.hasPrefix("unverified-") else {
                 throw CopyProblem.invalid("目标设备身份已变化，报告仅保留在本机任务记录中")
@@ -117,6 +125,9 @@ public actor TransferQueue {
         defer { runners[id] = nil; controls[id] = nil; progress[id] = nil; emit(); pump() }
         guard let initial = jobs.first(where: { $0.id == id }) else { return }
         do {
+            // Older pre-release snapshots have no anchor; require explicit retarget instead of trusting them.
+            guard let anchor = initial.destinationAnchor else { throw CopyProblem.invalid("旧任务缺少目录身份记录，请更换目标并重新确认") }
+            try anchor.validate()
             let currentTarget = try inspect(initial.destination)
             guard currentTarget.id == initial.destinationVolume.id else { throw CopyProblem.invalid("目标设备与原任务不一致，请重新定位") }
             for selection in initial.manifest.selections {
@@ -125,18 +136,30 @@ public actor TransferQueue {
                     throw CopyProblem.invalid("来源设备身份无法确认，请重新选择")
                 }
             }
-            let preflight = try Preflight(inspect: inspect).check(manifest: initial.manifest, destination: initial.destination)
+            let reserved = try Preflight.reservedBytes(jobs: jobs, volumeID: initial.destinationVolume.id, excluding: id)
+            let preflight = try Preflight(inspect: inspect).check(manifest: initial.manifest, destination: initial.destination, reservedBytes: reserved)
             guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
             let engine = CopyEngine()
+            var processedBytes: Int64 = 0, verifiedFiles = 0
             for entry in initial.manifest.entries {
                 if let interruption = control.interruption {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
                 }
+                try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
+                let processedBefore = processedBytes, verifiedBefore = verifiedFiles
                 let result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control) { value in
-                    Task { self.reportProgress(id: id, value: value) }
+                    let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                    Task { self.reportProgress(id: id, value: combined) }
                 }
+                processedBytes += entry.size
+                if entry.kind == .file && result.status.verified { verifiedFiles += 1 }
                 guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
                 jobs[i].results[entry.id] = result
+                if result.status.verified, let anchor = jobs[i].destinationAnchor {
+                    try anchor.validate()
+                    let current = try DestinationAnchor.capture(initial.destination)
+                    if current.path != anchor.path { jobs[i].destinationAnchor = current }
+                }
                 try persist()
                 if result.status == .paused || result.status == .cancelled {
                     try finish(id: id, state: result.status == .paused ? .paused : .cancelled); return

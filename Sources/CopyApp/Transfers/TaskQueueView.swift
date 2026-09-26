@@ -60,12 +60,13 @@ private struct TaskRow: View {
             }
             Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes)) → \(job.destination.path)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if let progress {
-                ProgressView(value: Double(progress.bytes), total: Double(max(1, progress.total)))
+                ProgressView(value: progress.jobWorkCompleted, total: max(1, progress.jobWorkTotal))
+                Text("本次已校验 \(progress.verifiedFiles) / \(progress.totalFiles) 个文件 · \(job.problemCount) 项待处理").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text("\(progress.phase.label)：\(progress.relativePath)").lineLimit(1)
                     Spacer()
                     Text("\(bytesLabel(progress.bytes)) / \(bytesLabel(progress.total))")
-                    Text(rate > 0 ? "\(bytesLabel(Int64(rate)))/秒 · 本阶段约 \(max(1, Int(ceil(Double(max(0, progress.total - progress.bytes)) / rate)))) 秒" : "正在估算速度…")
+                    Text(rate > 0 ? "\(bytesLabel(Int64(rate)))/秒 · 全任务粗估 \(max(1, Int(ceil(max(0, progress.jobWorkTotal - progress.jobWorkCompleted) / rate)))) 秒" : "正在估算速度…")
                 }.font(.caption).foregroundStyle(.secondary)
             }
             if job.state == .completed {

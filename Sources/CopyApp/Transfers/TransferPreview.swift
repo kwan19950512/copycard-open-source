@@ -25,6 +25,7 @@ struct TransferPreview: View {
                 Text(job.algorithm == .xxh64 ? "XXH64BE · 完整校验" : "MD5 · 完整校验").foregroundStyle(.secondary)
             }.font(.callout)
             if let check = app.draftPreflight {
+                Text("即时可用 \(bytesLabel(check.immediateFree)) · 系统含可清理空间容量 \(bytesLabel(check.importantCapacity))（未按已释放计算）").font(.caption).foregroundStyle(.secondary)
                 Text("计入队列后预计剩余 \(bytesLabel(check.projectedFree)) · 含至少 64 MiB 空间余量").font(.caption).foregroundStyle(.secondary)
                 if !check.blockers.isEmpty { Text(check.blockers.joined(separator: "；")).font(.callout).foregroundStyle(.red).lineLimit(3) }
                 if !check.conflicts.isEmpty { Text("\(check.conflicts.count) 项同名文件会先完整校验；内容不同则留待处理。").font(.caption).foregroundStyle(.orange) }

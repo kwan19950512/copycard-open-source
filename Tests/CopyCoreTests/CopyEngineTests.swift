@@ -105,6 +105,36 @@ final class CopyEngineTests: XCTestCase {
         XCTAssertGreaterThan(io.readbackBytes, 0)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
     }
+    func testRootSymlinkBeforeCopyCannotRedirectWrite() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs)
+        let outside = try fs.directory("outside")
+        try FileManager.default.moveItem(at: target, to: fs.root.appendingPathComponent("original"))
+        try FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside)
+        let result = await CopyEngine().copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), [])
+    }
+    func testMissingSourceDirectoryCannotBeVerified() async throws {
+        let fs = try TestFiles(); let source = try fs.directory("empty")
+        let entry = try ManifestBuilder().build([SourceSelection(root: source)]).entries[0]
+        try FileManager.default.moveItem(at: source, to: fs.root.appendingPathComponent("moved"))
+        let target = try fs.directory("target")
+        let result = await CopyEngine().copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
+    }
+    func testReplacementDuringPublishCannotBeVerified() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
+        io.onPublish = { parent, _ in
+            let temp = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: target.path).first { $0.hasSuffix(".partial") })
+            XCTAssertEqual(renameat(parent, temp, parent, "saved-original.partial"), 0)
+            XCTAssertEqual(symlinkat(entry.sourceURL.path, parent, temp), 0)
+        }
+        let result = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertNil(result.digest)
+        XCTAssertEqual(try String(contentsOf: entry.sourceURL), "abc")
+    }
     func testENOSPCPreservesPartial() async throws {
         let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
         io.onWrite = { throw POSIXError(.ENOSPC) }

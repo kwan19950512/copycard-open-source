@@ -16,8 +16,10 @@ public struct CopyEngine {
                 throw CopyProblem.invalid("目标不能覆盖来源")
             }
             if entry.kind == .directory {
+                try validateSourceDirectory(entry)
                 let directory = try SecureDirectory(root: destination, subdirectory: entry.relativePath)
                 try directory.validate()
+                try validateSourceDirectory(entry)
                 return FileCopyResult(entryID: entry.id, status: .directoryCreated)
             }
             let components = entry.relativePath.split(separator: "/").map(String.init)
@@ -85,6 +87,9 @@ public struct CopyEngine {
             try validateSource(source, entry); try directory.validate(); try checkControl(control)
             try io.publish(parentFD: directory.fd, temporaryName: tempName, finalName: name)
             temporary = nil
+            try directory.validate()
+            try validateNamedFile(parent: directory.fd, name: name, expected: before)
+            guard try fingerprint(readback) == before else { throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过") }
             return FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: targetHash)
         } catch let interruption as Interrupted {
             return FileCopyResult(entryID: entry.id, status: interruption.status, temporaryName: temporary)
@@ -119,6 +124,12 @@ public struct CopyEngine {
     private func validateSource(_ fd: Int32, _ entry: ManifestEntry) throws {
         guard try fingerprint(fd) == entry.fingerprint, try FileFingerprint.read(entry.sourceURL).1 == entry.fingerprint else {
             throw CopyProblem.invalid("来源文件在选择后发生变化，请重新选择")
+        }
+    }
+    private func validateSourceDirectory(_ entry: ManifestEntry) throws {
+        let (kind, value) = try FileFingerprint.read(entry.sourceURL)
+        guard kind == .directory, value.device == entry.fingerprint.device, value.inode == entry.fingerprint.inode else {
+            throw CopyProblem.invalid("来源目录已丢失或被替换，请重新选择")
         }
     }
     private func validateNamedFile(parent: Int32, name: String, expected: FileFingerprint) throws {

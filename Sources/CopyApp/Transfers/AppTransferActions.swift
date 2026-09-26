@@ -26,9 +26,12 @@ extension AppModel {
     }
     func refreshDraftPreflight() async {
         guard let candidate = draft else { return }
-        let reserved = snapshot.jobs.filter { $0.id != candidate.id && $0.destinationVolume.id == candidate.destinationVolume.id && [.pending, .queued, .running, .paused].contains($0.state) }.reduce(Int64(0)) { $0 + $1.manifest.totalBytes }
+        let jobs = snapshot.jobs
         do {
-            let check = try await Task.detached { try Preflight().check(manifest: candidate.manifest, destination: candidate.destination, reservedBytes: reserved) }.value
+            let check = try await Task.detached {
+                let reserved = try Preflight.reservedBytes(jobs: jobs, volumeID: candidate.destinationVolume.id, excluding: candidate.id)
+                return try Preflight().check(manifest: candidate.manifest, destination: candidate.destination, reservedBytes: reserved)
+            }.value
             if draft?.id == candidate.id && draft?.destination == candidate.destination { draftPreflight = check }
         } catch { self.error = error.localizedDescription }
     }

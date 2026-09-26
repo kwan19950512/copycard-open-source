@@ -1,9 +1,28 @@
 import AppKit
+import SwiftUI
+import CopyCore
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    #if DEBUG
+    private var fixtureWindow: NSWindow?
+    #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         AppModel.shared.openWindow(); AppModel.shared.installKeyboardCommands(); NSApp.activate(ignoringOtherApps: true)
+        #if DEBUG
+        // Developer-only, opt-in visual fixture. No API request or credential access.
+        if let path = ProcessInfo.processInfo.environment["COPYCARD_AI_UI_FIXTURE"],
+           let manifest = try? ManifestBuilder().build([SourceSelection(root: URL(fileURLWithPath: path))]),
+           let batches = try? MetadataBuilder().build(manifest: manifest) {
+            let review = AIReviewModel(manifest: manifest, batches: batches)
+            review.groups = [AIGroup(folder: "待人工确认", entries: manifest.entries.map(\.id), reason: "模拟分类建议：设备时间可能不准确")]
+            review.status = "界面验收用模拟结果 · 不联网、不使用密钥"
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 800), styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
+            window.title = "AI 分组界面验收（模拟）"; window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: AIReviewView(model: review, app: AppModel.shared))
+            window.center(); window.makeKeyAndOrderFront(nil); fixtureWindow = window
+        }
+        #endif
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

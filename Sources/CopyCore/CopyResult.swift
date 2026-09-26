@@ -22,6 +22,17 @@ public struct CopyProgress: Sendable {
     public var relativePath: String
     public var bytes: Int64
     public var total: Int64
+    public var jobWorkCompleted: Double = 0
+    public var jobWorkTotal: Double = 0
+    public var verifiedFiles: Int = 0
+    public var totalFiles: Int = 0
+    public func inJob(completedBytes: Int64, totalBytes: Int64, verifiedFiles: Int, totalFiles: Int) -> CopyProgress {
+        var result = self
+        result.jobWorkTotal = Double(totalBytes) * 2
+        result.jobWorkCompleted = min(result.jobWorkTotal, Double(completedBytes) * 2 + Double(bytes) + (phase == .verifying ? Double(total) : 0))
+        result.verifiedFiles = verifiedFiles; result.totalFiles = totalFiles
+        return result
+    }
 }
 public final class TransferControl: @unchecked Sendable {
     private let lock = NSLock()

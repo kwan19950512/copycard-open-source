@@ -19,6 +19,24 @@ final class PreflightTests: XCTestCase {
         let m = try ManifestBuilder().build([SourceSelection(root: f)])
         XCTAssertFalse(try checker(fs.root).check(manifest: m, destination: dest).canStart)
     }
+    func testRootAndAncestorSymlinkRejected() throws {
+        let fs = try TestFiles(); let file = try fs.file("source/a")
+        let outside = try fs.directory("outside")
+        let target = fs.root.appendingPathComponent("target")
+        try FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside)
+        let manifest = try ManifestBuilder().build([SourceSelection(root: file)])
+        XCTAssertFalse(try checker(fs.root).check(manifest: manifest, destination: target).canStart)
+        XCTAssertFalse(try checker(fs.root).check(manifest: manifest, destination: target.appendingPathComponent("nested")).canStart)
+    }
+    func testExistingTargetsDoNotReserveRecopySpace() throws {
+        let fs = try TestFiles(); let file = try fs.file("source/a")
+        var manifest = try ManifestBuilder().build([SourceSelection(root: file)])
+        manifest.entries[0].fingerprint.size = 1_000_000_000
+        let target = try fs.directory("target"); try fs.file("target/a")
+        let result = try checker(fs.root, free: 100_000_000).check(manifest: manifest, destination: target)
+        XCTAssertTrue(result.canStart, result.blockers.joined())
+        XCTAssertEqual(result.requiredBytes, 67_108_864)
+    }
     func testCaseAndUnicodeCollision() throws {
         let fs = try TestFiles(); let a = try fs.file("first/Clip.MP4"); let b = try fs.file("second/clip.mp4")
         var m = try ManifestBuilder().build([SourceSelection(root: a), SourceSelection(root: b)])

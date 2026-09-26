@@ -36,6 +36,16 @@ final class ResumeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: job.destination.appendingPathComponent("a").path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: job.destination.path), [], "Wrong device must not receive reports either")
     }
+    func testReplacedTargetDirectoryRejectedBeforeAnyWrite() async throws {
+        let fs = try TestFiles(); let job = try testJob(fs); let q = try queue(fs)
+        try await q.enqueue(job)
+        try FileManager.default.moveItem(at: job.destination, to: fs.root.appendingPathComponent("original-target"))
+        try FileManager.default.createDirectory(at: job.destination, withIntermediateDirectories: true)
+        try await q.start(ids: [job.id])
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .needsAttention)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: job.destination.path), [])
+    }
     func testChangedDestinationReverified() async throws {
         let fs = try TestFiles(); var job = try testJob(fs); let q = try queue(fs)
         let entry = job.manifest.entries[0]

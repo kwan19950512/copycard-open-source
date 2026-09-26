@@ -16,7 +16,7 @@ struct AIReviewView: View {
             }
             HStack {
                 if model.sending { ProgressView().controlSize(.small); Button("取消请求") { model.requestTask?.cancel() } }
-                else { Button(model.groups.isEmpty ? "确认发送并生成建议" : "重新生成建议") { model.send(store: KeychainStore()) { app.aiService.failed = true } } }
+                else { Button(model.groups.isEmpty ? "确认发送并生成建议" : "重新生成建议") { model.send(store: KeychainStore()) { app.aiService.failed = true } }.disabled(model.configuration == nil) }
                 Text(model.status).font(.caption).foregroundStyle(.secondary)
             }
             if let error = model.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
