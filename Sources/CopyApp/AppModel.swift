@@ -5,6 +5,7 @@ import CopyCore
 @MainActor final class AppModel: ObservableObject {
     static let shared = AppModel()
     let registry = WindowRegistry()
+    let aiService = AIServiceState()
     let queue: TransferQueue?
     @Published var snapshot = QueueSnapshot(jobs: [], progress: [:], persistenceError: nil)
     @Published var error: String?
@@ -26,6 +27,7 @@ import CopyCore
         recent = (UserDefaults.standard.stringArray(forKey: "recentLocations") ?? []).map { URL(fileURLWithPath: $0) }
         if let queue {
             Task {
+                await queue.configureConcurrency(limit: max(1, UserDefaults.standard.integer(forKey: "concurrencyLimit") == 0 ? 2 : UserDefaults.standard.integer(forKey: "concurrencyLimit")), allowSharedDevice: UserDefaults.standard.bool(forKey: "allowSharedDevice"))
                 for await value in await queue.updates() {
                     let stopped = snapshot.jobs.contains { old in
                         old.state == .running && value.jobs.first(where: { $0.id == old.id })?.state != .running

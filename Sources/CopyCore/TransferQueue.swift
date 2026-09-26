@@ -41,6 +41,14 @@ public actor TransferQueue {
         jobs.append(pending)
         do { try persist() } catch { jobs.removeAll { $0.id == job.id }; throw error }
     }
+    public func enqueueBatch(_ batch: [TransferJob]) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        let ids = batch.map(\.id)
+        guard Set(ids).count == ids.count, !jobs.contains(where: { ids.contains($0.id) }) else { throw CopyProblem.invalid("分组任务重复") }
+        let previous = jobs
+        jobs.append(contentsOf: batch.map { job in var pending = job; pending.state = .pending; return pending })
+        do { try persist() } catch { jobs = previous; emit(); throw error }
+    }
     public func start(ids: [UUID]) throws {
         guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
         let batch = UUID()
