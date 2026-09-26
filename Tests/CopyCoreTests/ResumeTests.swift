@@ -34,6 +34,7 @@ final class ResumeTests: XCTestCase {
         XCTAssertEqual(done.state, .needsAttention)
         XCTAssertTrue(done.message?.contains("设备") == true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: job.destination.appendingPathComponent("a").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: job.destination.path), [], "Wrong device must not receive reports either")
     }
     func testChangedDestinationReverified() async throws {
         let fs = try TestFiles(); var job = try testJob(fs); let q = try queue(fs)

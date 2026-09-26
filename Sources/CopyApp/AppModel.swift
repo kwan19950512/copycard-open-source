@@ -9,6 +9,15 @@ import CopyCore
     @Published var snapshot = QueueSnapshot(jobs: [], progress: [:], persistenceError: nil)
     @Published var error: String?
     @Published var recent: [URL] = []
+    @Published var draft: TransferJob?
+    @Published var draftPreflight: PreflightResult?
+    @Published var preparing = false
+    @Published var queueExpanded = false
+    var preparationID = UUID()
+    let power = PowerGuard()
+    let notifications = NotificationService()
+    var eventMonitor: Any?
+    var sessionsStarted = Set<UUID>()
     private var controllers: [UUID: BrowserWindowController] = [:]
     init(storage: URL? = nil) {
         let directory = storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CopyCard")
@@ -16,7 +25,34 @@ import CopyCore
         catch { queue = nil; self.error = "无法加载任务记录，原记录已保留：\(error.localizedDescription)" }
         recent = (UserDefaults.standard.stringArray(forKey: "recentLocations") ?? []).map { URL(fileURLWithPath: $0) }
         if let queue {
-            Task { for await value in await queue.updates() { snapshot = value } }
+            Task {
+                for await value in await queue.updates() {
+                    let stopped = snapshot.jobs.contains { old in
+                        old.state == .running && value.jobs.first(where: { $0.id == old.id })?.state != .running
+                    }
+                    snapshot = value; power.update(activeCount: value.jobs.filter { $0.state == .running }.count)
+                    if stopped {
+                        for workspace in registry.workspaces { workspace.left.refresh(); workspace.right?.refresh() }
+                    }
+                    if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.update(value.jobs.filter { sessionsStarted.contains($0.id) }) }
+                }
+            }
+        }
+    }
+    func installKeyboardCommands() {
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.modifierFlags.contains(.command),
+                  !(NSApp.keyWindow?.firstResponder is NSTextView),
+                  let pair = self.controllers.first(where: { $0.value.window == NSApp.keyWindow }),
+                  let workspace = self.registry.workspaces.first(where: { $0.id == pair.key }) else { return event }
+            let browser = workspace.activeBrowser
+            switch event.charactersIgnoringModifiers {
+            case "c": self.copySelection(browser); return nil
+            case "v": self.paste(into: browser.location); return nil
+            case "a": browser.select(Set(browser.items.map(\.url))); return nil
+            default: return event
+            }
         }
     }
     func openWindow(location: URL? = nil) {

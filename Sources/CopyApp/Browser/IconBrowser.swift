@@ -1,8 +1,10 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct IconBrowser: View {
     @ObservedObject var browser: BrowserModel
+    @ObservedObject var app: AppModel
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: browser.iconSize + 48), spacing: 12)], spacing: 18) {
@@ -15,6 +17,18 @@ struct IconBrowser: View {
                     }.padding(8).frame(maxWidth: .infinity)
                         .background(browser.selected.contains(item.url) ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 8))
                         .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine).accessibilityLabel(item.name)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { browser.select([item.url]) }
+                        .onDrag {
+                            let urls = browser.selected.contains(item.url) ? Array(browser.selected) : [item.url]
+                            browser.select(Set(urls)); return FileTransferPayload.provider(urls: urls)
+                        }
+                        .onDrop(of: [FileTransferPayload.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
+                            guard item.isDirectory else { return false }
+                            Task { let urls = await FileTransferPayload.read(providers); if !urls.isEmpty { app.prepare(sources: urls, destination: item.url) } }
+                            return true
+                        }
                         .onTapGesture(count: 2) { if item.isDirectory { browser.navigate(item.url) } else { NSWorkspace.shared.open(item.url) } }
                         .onTapGesture {
                             var selected = NSEvent.modifierFlags.contains(.command) ? browser.selected : []

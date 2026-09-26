@@ -5,6 +5,8 @@ import Combine
     let id = UUID()
     @Published var left: BrowserModel
     @Published var right: BrowserModel?
+    @Published var activeRight = false
+    var activeBrowser: BrowserModel { activeRight ? (right ?? left) : left }
     init(left: BrowserModel) { self.left = left }
 }
 @MainActor final class WindowRegistry: ObservableObject {

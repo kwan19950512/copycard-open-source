@@ -60,9 +60,17 @@ public actor TransferQueue {
         try persist()
     }
     public func retry(id: UUID) throws { try start(ids: [id]) }
+    public func replacePending(_ job: TransferJob) throws {
+        guard let i = jobs.firstIndex(where: { $0.id == job.id }), runners[job.id] == nil else { throw CopyProblem.invalid("请先暂停任务再修改目标") }
+        jobs[i] = job; jobs[i].state = .pending; try persist()
+    }
     public func regenerateReport(id: UUID) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .running else { return }
         do {
+            let currentTarget = try inspect(jobs[i].destination)
+            guard currentTarget.id == jobs[i].destinationVolume.id, !currentTarget.id.hasPrefix("unverified-") else {
+                throw CopyProblem.invalid("目标设备身份已变化，报告仅保留在本机任务记录中")
+            }
             let paths = try ReportWriter().write(job: jobs[i], directory: jobs[i].destination)
             jobs[i].reportPaths = paths.all; jobs[i].reportStatus = .saved; jobs[i].reportMessage = nil
             try persist()

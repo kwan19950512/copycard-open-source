@@ -1,0 +1,58 @@
+import XCTest
+import AppKit
+import CopyCore
+@testable import CopyApp
+
+final class TransferInteractionTests: XCTestCase {
+    private func fixture() throws -> (URL, URL, URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CopyAppTests-" + UUID().uuidString)
+        let source = root.appendingPathComponent("card/clip.mp4")
+        let target = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try Data("abc".utf8).write(to: source)
+        return (root, source, target)
+    }
+    func testPasteCreatesPendingJob() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let job = try await TransferActions().prepare(sources: [source], destination: target)
+        XCTAssertEqual(job.state, .pending); XCTAssertEqual(job.manifest.totalBytes, 3)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+    func testDragNeverMovesSource() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await TransferActions().prepare(sources: [source], destination: target)
+        XCTAssertEqual(try String(contentsOf: source), "abc")
+    }
+    func testBatchConflictRetargetPreservesRelativePaths() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let job = try await TransferActions().prepare(sources: [source.deletingLastPathComponent()], destination: target)
+        let new = try await TransferActions().retarget(job: job, destination: root.appendingPathComponent("new-target"))
+        XCTAssertEqual(new.manifest.entries.map(\.relativePath), ["card", "card/clip.mp4"])
+        XCTAssertEqual(new.destination.lastPathComponent, "new-target"); XCTAssertEqual(new.state, .pending)
+    }
+    @MainActor func testNewWindowObservesSameProgress() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        let queue = try XCTUnwrap(app.queue)
+        let job = try await TransferActions().prepare(sources: [source], destination: target)
+        try await queue.enqueue(job)
+        let a = app.registry.create(location: target); let b = app.registry.create(location: target)
+        for _ in 0..<100 where app.snapshot.jobs.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(app.snapshot.jobs.map(\.id), [job.id])
+        XCTAssertFalse(a.left === b.left)
+    }
+    @MainActor func testCloseWindowKeepsTransfer() {
+        XCTAssertFalse(AppDelegate().applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
+    }
+    func testQuitWaitsForCheckpoint() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = JobStore(directory: root.appendingPathComponent("state"))
+        let queue = try TransferQueue(store: store)
+        let job = try await TransferActions().prepare(sources: [source], destination: target)
+        try await queue.enqueue(job); try await queue.start(ids: [job.id]); try await queue.pauseAllAndWait()
+        let restored = try store.load()
+        XCTAssertNotEqual(restored.first?.state, .running)
+        XCTAssertNotEqual(restored.first?.state, .queued)
+    }
+}

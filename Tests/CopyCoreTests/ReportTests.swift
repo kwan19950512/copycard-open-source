@@ -59,7 +59,7 @@ final class ReportTests: XCTestCase {
         let fs = try TestFiles(); let job = try completed(fs)
         try Data("reserved".utf8).write(to: job.destination.appendingPathComponent("拷贝校验报告"))
         let store = JobStore(directory: fs.root.appendingPathComponent("state")); try store.save([job])
-        let q = try TransferQueue(store: store)
+        let q = try TransferQueue(store: store, inspect: { _ in job.destinationVolume })
         do { try await q.regenerateReport(id: job.id); XCTFail("report must fail") } catch {}
         let current = await q.snapshot().jobs.first
         XCTAssertEqual(current?.state, .completed); XCTAssertEqual(current?.reportStatus, .failed)
@@ -70,7 +70,8 @@ final class ReportTests: XCTestCase {
         job.reportStatus = .failed
         let store = JobStore(directory: fs.root.appendingPathComponent("state")); try store.save([job])
         let before = try FileFingerprint.read(job.destination.appendingPathComponent("a")).1
-        let q = try TransferQueue(store: store); try await q.regenerateReport(id: job.id)
+        let target = job.destinationVolume
+        let q = try TransferQueue(store: store, inspect: { _ in target }); try await q.regenerateReport(id: job.id)
         let current = await q.snapshot().jobs.first
         XCTAssertEqual(current?.reportStatus, .saved)
         XCTAssertEqual(try FileFingerprint.read(job.destination.appendingPathComponent("a")).1, before)

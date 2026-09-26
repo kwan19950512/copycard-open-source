@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @ObservedObject var workspace: WorkspaceModel
@@ -21,20 +22,24 @@ struct WorkspaceView: View {
                         ForEach(registry.workspaces.filter { $0.id != workspace.id && $0.right == nil }) { other in
                             Button("合并：\(other.left.location.lastPathComponent)") { app.merge(workspace, other: other) }
                         }
-                    }
+                    }.fixedSize()
                 }
             }.padding(12).background(.bar)
             Divider()
             HSplitView {
                 BrowserView(browser: workspace.left, app: app)
-                if let right = workspace.right { BrowserView(browser: right, app: app) }
+                    .onChange(of: workspace.left.selected) { _, _ in workspace.activeRight = false }
+                    .onChange(of: workspace.left.location) { _, _ in workspace.activeRight = false }
+                if let right = workspace.right {
+                    BrowserView(browser: right, app: app)
+                        .onChange(of: right.selected) { _, _ in workspace.activeRight = true }
+                        .onChange(of: right.location) { _, _ in workspace.activeRight = true }
+                }
             }
             Divider()
-            HStack {
-                Image(systemName: "list.bullet.rectangle")
-                Text(app.snapshot.jobs.isEmpty ? "暂无任务 · 复制时会完整校验每个文件" : "\(app.snapshot.jobs.count) 项任务")
-                Spacer()
-            }.font(.callout).foregroundStyle(.secondary).padding(12).background(.bar)
+            if app.preparing { ProgressView("正在统计所选文件…").padding(12) }
+            if let job = app.draft { TransferPreview(job: job, app: app) }
+            TaskQueueView(app: app)
         }
         .alert("操作未完成", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
             Button("知道了") { app.error = nil }
@@ -58,7 +63,17 @@ struct BrowserView: View {
                     sidebar("下载", "arrow.down.circle", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
                     Button("选择其他位置…") { chooseLocation() }.buttonStyle(.plain)
                 }
-                Section("设备") { ForEach(volumes, id: \.self) { sidebar($0.lastPathComponent.isEmpty ? "系统磁盘" : $0.lastPathComponent, "externaldrive", $0) } }
+                Section("设备") {
+                    ForEach(volumes, id: \.self) { volume in
+                        HStack {
+                            sidebar(volume.path == "/" ? "系统磁盘" : volume.lastPathComponent, "externaldrive", volume)
+                            Spacer(minLength: 0)
+                            if (try? volume.resourceValues(forKeys: [.volumeIsEjectableKey]).volumeIsEjectable) == true {
+                                Button { app.eject(volume) } label: { Image(systemName: "eject") }.buttonStyle(.borderless).help("手动推出")
+                            }
+                        }
+                    }
+                }
                 if !app.recent.isEmpty {
                     Section("最近位置") { ForEach(app.recent, id: \.self) { sidebar($0.lastPathComponent, "clock", $0) } }
                 }
@@ -80,11 +95,21 @@ struct BrowserView: View {
                 Text(browser.location.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 8)
                 Divider()
+                HStack {
+                    Button("复制所选") { app.copySelection(browser) }.disabled(browser.selected.isEmpty)
+                    Button("粘贴到这里") { app.paste(into: browser.location) }
+                    Button("拷贝到…") { chooseDestination() }.disabled(browser.selected.isEmpty)
+                    Menu("更多") {
+                        Button("拷贝当前文件夹…") { chooseDestination(currentFolder: true) }
+                        Button("全选") { browser.select(Set(browser.items.map(\.url))) }
+                    }.fixedSize()
+                    Spacer(minLength: 0)
+                }.controlSize(.small).padding(.horizontal, 12).padding(.vertical, 8)
                 if let error = browser.error {
                     ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
                 } else if browser.mode == .icons {
-                    IconBrowser(browser: browser)
-                } else { ColumnBrowser(browser: browser) }
+                    IconBrowser(browser: browser, app: app)
+                } else { ColumnBrowser(browser: browser, app: app) }
                 Divider()
                 HStack {
                     Text(browser.selected.isEmpty ? "\(browser.items.count) 项" : "已选 \(browser.selectionCount) 项 · \(bytesLabel(browser.selectionBytes))")
@@ -94,6 +119,11 @@ struct BrowserView: View {
                     if browser.mode == .icons { Slider(value: $browser.iconSize, in: 32...112).frame(width: 75).help("图标大小") }
                 }.font(.caption).padding(10)
             }.frame(minWidth: 300)
+                .onDrop(of: [FileTransferPayload.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
+                    let destination = browser.location
+                    Task { let urls = await FileTransferPayload.read(providers); if !urls.isEmpty { app.prepare(sources: urls, destination: destination) } }
+                    return true
+                }
         }
         .onAppear { reloadVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reloadVolumes() }
@@ -116,6 +146,12 @@ struct BrowserView: View {
     private func chooseLocation() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
         if panel.runModal() == .OK, let url = panel.url { browser.navigate(url); app.remember(url) }
+    }
+    private func chooseDestination(currentFolder: Bool = false) {
+        let sources = currentFolder ? [browser.location] : Array(browser.selected)
+        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.message = "选择目标文件夹。随后会显示路径与容量预览。"
+        if panel.runModal() == .OK, let destination = panel.url { app.prepare(sources: sources, destination: destination) }
     }
     private func reloadVolumes() { volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [] }
 }
