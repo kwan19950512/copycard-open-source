@@ -60,6 +60,17 @@ public actor TransferQueue {
         try persist()
     }
     public func retry(id: UUID) throws { try start(ids: [id]) }
+    public func regenerateReport(id: UUID) throws {
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .running else { return }
+        do {
+            let paths = try ReportWriter().write(job: jobs[i], directory: jobs[i].destination)
+            jobs[i].reportPaths = paths.all; jobs[i].reportStatus = .saved; jobs[i].reportMessage = nil
+            try persist()
+        } catch {
+            jobs[i].reportStatus = .failed; jobs[i].reportMessage = error.localizedDescription
+            try? persist(); throw error
+        }
+    }
     public func reorder(ids: [UUID]) throws {
         guard ids.count == jobs.count, Set(ids) == Set(jobs.map(\.id)) else { throw CopyProblem.invalid("队列顺序无效") }
         let byID = Dictionary(uniqueKeysWithValues: jobs.map { ($0.id, $0) })
@@ -129,6 +140,7 @@ public actor TransferQueue {
     private func finish(id: UUID, state: JobState, message: String? = nil) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[i].state = state; jobs[i].message = message; try persist()
+        if state == .completed || state == .needsAttention { try? regenerateReport(id: id) }
     }
     private var lastProgressEmission: [UUID: Date] = [:]
     private func reportProgress(id: UUID, value: CopyProgress) {
