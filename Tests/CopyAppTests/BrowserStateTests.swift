@@ -2,6 +2,32 @@ import XCTest
 @testable import CopyApp
 
 final class BrowserStateTests: XCTestCase {
+    func testMarqueeSupportsBothDirectionsAndAdditiveSelection() {
+        let a = URL(fileURLWithPath: "/tmp/a"), b = URL(fileURLWithPath: "/tmp/b")
+        let frames = [a: CGRect(x: 10, y: 10, width: 30, height: 30), b: CGRect(x: 100, y: 10, width: 30, height: 30)]
+        let rect = BrowserInteraction.rectangle(from: CGPoint(x: 50, y: 50), to: .zero)
+        XCTAssertEqual(BrowserInteraction.selection(in: rect, frames: frames), [a])
+        XCTAssertEqual(BrowserInteraction.selection(in: rect, frames: frames, keeping: [b]), [a,b])
+        XCTAssertEqual(BrowserInteraction.selection(in: rect, frames: frames, keeping: [b], allowed: [a]), [a], "Old layout/selection must not include another directory")
+        XCTAssertTrue(BrowserInteraction.selection(in: CGRect(x: 200, y: 200, width: 10, height: 10), frames: frames).isEmpty)
+    }
+    func testPathBarAncestorsHaveExactNavigationTargets() {
+        XCTAssertEqual(BrowserInteraction.ancestors(of: URL(fileURLWithPath: "/tmp/素材/当天")).map(\.path), ["/", "/tmp", "/tmp/素材", "/tmp/素材/当天"])
+        XCTAssertEqual(BrowserInteraction.ancestors(of: URL(fileURLWithPath: "/")).map(\.path), ["/"])
+    }
+    @MainActor func testMarqueeInvalidatesOldStatisticsAndBlankClearsSelection() {
+        let browser = BrowserModel(location: URL(fileURLWithPath: "/tmp"))
+        let token = browser.select([URL(fileURLWithPath: "/tmp/a")])
+        browser.previewSelection([URL(fileURLWithPath: "/tmp/b")])
+        browser.applyStatistics(token: token, count: 1, bytes: 99)
+        XCTAssertNil(browser.selectionBytes)
+        browser.select([])
+        XCTAssertTrue(browser.selected.isEmpty); XCTAssertEqual(browser.selectionBytes, 0)
+    }
+    @MainActor func testSystemIconDoesNotRequireAnExistingFile() {
+        let item = BrowserItem(url: URL(fileURLWithPath: "/unmounted/card/folder"), isDirectory: true, size: 0)
+        XCTAssertGreaterThan(SystemFileIcon.image(for: item).size.width, 0)
+    }
     func testFileIconsResolveWithoutAccessingFile() {
         XCTAssertEqual(BrowserItem(url: URL(fileURLWithPath: "/unmounted/camera/clip.MP4"), isDirectory: false, size: 0).symbolName, "film")
         XCTAssertEqual(BrowserItem(url: URL(fileURLWithPath: "/unmounted/card"), isDirectory: true, size: 0).symbolName, "folder.fill")

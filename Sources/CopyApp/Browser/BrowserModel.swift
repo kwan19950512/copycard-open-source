@@ -90,11 +90,16 @@ struct BrowserItem: Identifiable, Hashable {
                     let result = try await Task.detached {
                         try ManifestBuilder().build(urls.map { SourceSelection(root: $0) })
                     }.value
-                    applyStatistics(token: token, count: result.entries.count, bytes: result.totalBytes)
+                    applyStatistics(token: token, count: urls.count, bytes: result.totalBytes)
                 } catch { if statisticsToken == token { self.error = error.localizedDescription } }
             }
         }
         return token
+    }
+    func previewSelection(_ urls: Set<URL>) {
+        guard urls != selected else { return }
+        statisticsToken = UUID()
+        selected = urls; selectionCount = urls.count; selectionBytes = urls.isEmpty ? 0 : nil
     }
     func applyStatistics(token: UUID, count: Int, bytes: Int64) {
         guard token == statisticsToken else { return }; selectionCount = count; selectionBytes = bytes

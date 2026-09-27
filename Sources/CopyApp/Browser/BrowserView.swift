@@ -6,6 +6,8 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var app: AppModel
     @ObservedObject private var registry: WindowRegistry
+    @State private var aiReview: AIReviewModel?
+    @State private var preparingAI = false
     init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
     var body: some View {
         VStack(spacing: 0) {
@@ -13,7 +15,7 @@ struct WorkspaceView: View {
                 Image(systemName: "externaldrive.badge.checkmark").foregroundStyle(.blue)
                 Text("拷卡").font(.headline)
                 Spacer()
-                Button { app.openWindow(location: workspace.left.location) } label: { Label("新窗口", systemImage: "plus.square") }
+                AIEntryButton(browser: workspace.activeBrowser, app: app, review: $aiReview, preparing: $preparingAI)
                 if workspace.right != nil {
                     Button("拆成两个窗口") { app.split(workspace) }
                 } else {
@@ -63,6 +65,7 @@ struct WorkspaceView: View {
         .alert("操作未完成", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
             Button("知道了") { app.error = nil }
         } message: { Text(app.error ?? "") }
+        .sheet(item: $aiReview) { AIReviewView(model: $0, app: app) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in app.refreshClipboardSelection() }
     }
 }
@@ -73,8 +76,6 @@ struct BrowserView: View {
     @State private var volumes: [URL] = []
     @State private var newFolder = false
     @State private var folderName = "新建文件夹"
-    @State private var aiReview: AIReviewModel?
-    @State private var preparingAI = false
     var body: some View {
         HSplitView {
             List {
@@ -116,8 +117,6 @@ struct BrowserView: View {
                     Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     Button { newFolder = true } label: { Image(systemName: "folder.badge.plus") }.help("新建文件夹")
                 }.buttonStyle(.borderless).padding(12)
-                Text(browser.location.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 8)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -137,14 +136,14 @@ struct BrowserView: View {
                         }.fixedSize()
                         Spacer(minLength: 0)
                     }
-                    AIEntryButton(browser: browser, app: app, review: $aiReview, preparing: $preparingAI)
                 }.controlSize(.small).padding(.horizontal, 12).padding(.vertical, 8)
                 if let error = browser.error {
                     ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
                 } else if browser.mode == .icons {
-                    IconBrowser(browser: browser, app: app)
+                    IconBrowser(browser: browser, app: app).id(browser.location)
                 } else { ColumnBrowser(browser: browser, app: app) }
                 Divider()
+                BrowserPathBar(browser: browser, app: app)
                 HStack {
                     Text(browser.selected.isEmpty ? "\(browser.items.count) 项" : "已选 \(browser.selectionCount) 项 · \(bytesLabel(browser.selectionBytes))")
                         .fontWeight(browser.selected.isEmpty ? .regular : .semibold)
@@ -155,7 +154,6 @@ struct BrowserView: View {
             }.frame(minWidth: 300)
         }
         .onAppear { reloadVolumes() }
-        .sheet(item: $aiReview) { AIReviewView(model: $0, app: app) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reloadVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reloadVolumes(); browser.refresh() }
         .alert("新建文件夹", isPresented: $newFolder) {
@@ -177,6 +175,7 @@ struct BrowserView: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .listRowBackground(browser.location.standardizedFileURL == url.standardizedFileURL ? Color.accentColor.opacity(0.16) : Color.clear)
+            .contextMenu { Button("在新窗口打开") { app.openWindow(location: url) } }
     }
     private func chooseLocation() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
@@ -202,7 +201,7 @@ private struct AIEntryButton: View {
     }
     var body: some View {
         HStack {
-            Button(preparing ? "准备目录信息…" : (!service.configured ? "智能整理（未配置）" : (!service.online ? "智能整理（离线）" : "智能整理"))) {
+            Button {
                 guard let configuration = service.configuration else { return }
                 let urls = Array(browser.selected); preparing = true
                 Task {
@@ -215,10 +214,14 @@ private struct AIEntryButton: View {
                         review = AIReviewModel(manifest: result.0, batches: result.1, configuration: configuration)
                     } catch { app.error = error.localizedDescription }
                 }
-            }.disabled(service.reason != nil || browser.selected.isEmpty || preparing)
+            } label: {
+                Label(preparing ? "准备目录信息…" : "智能整理", systemImage: "sparkles")
+                    .font(.headline)
+            }.buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(service.reason != nil || browser.selected.isEmpty || preparing)
                 .help(service.reason ?? "预览目录信息后，由你决定是否发送")
             if service.failed { Button("重新检查") { service.refresh() }.help("重新开放智能入口，实际连接将在确认发送后重试") }
-            SettingsLink { Image(systemName: "gearshape") }.help(service.reason ?? "设置")
+            SettingsLink { Label(service.configured ? "设置" : "配置 AI", systemImage: "gearshape") }.help(service.reason ?? "设置")
         }.onReceive(NotificationCenter.default.publisher(for: .copyCardAIConfigurationChanged)) { _ in service.refresh() }
     }
 }
