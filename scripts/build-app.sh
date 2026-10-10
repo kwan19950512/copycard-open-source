@@ -12,7 +12,11 @@ case "$architecture" in
 esac
 swift build "${build_arguments[@]}"
 binary_directory="$(swift build "${build_arguments[@]}" --show-bin-path)"
-bundle="artifacts/拷卡.app"
+bundle="${3:-artifacts/拷卡.app}"
+case "$bundle" in
+  artifacts/*.app) ;;
+  *) echo 'Bundle output must be an .app under artifacts/' >&2; exit 2;;
+esac
 mkdir -p "$bundle/Contents/MacOS"
 cp "$binary_directory/CopyCard" "$bundle/Contents/MacOS/CopyCard"
 cp scripts/Info.plist "$bundle/Contents/Info.plist"

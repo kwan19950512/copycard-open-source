@@ -18,17 +18,22 @@ public struct ReportWriter {
             ReportRow(path: entry.relativePath, size: entry.size, kind: entry.kind.rawValue,
                       status: job.results[entry.id]?.status.rawValue ?? "pending",
                       digest: job.results[entry.id]?.digest, error: job.results[entry.id]?.message)
+        } + (job.excludedEntries ?? []).map { entry in
+            ReportRow(path: entry.relativePath, size: entry.fingerprint.size, kind: entry.kind.rawValue,
+                      status: "excludedUnverified", digest: nil,
+                      error: "用户明确排除，未复制、未校验：" + (entry.unsupportedReason ?? "不支持的文件对象"))
         }
         let details = ReportDocument(jobID: job.id, createdAt: Date(), algorithm: job.algorithm,
                                      state: job.state, files: rows)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
-        let heading = job.state == .completed ? "本次所选文件已复制并校验通过" : "本次任务尚未全部完成，请检查下列结果"
+        let heading = job.state == .completed ? job.completionLabel : "本次任务尚未全部完成，请检查下列结果"
         let text = """
         拷卡校验报告
         \(heading)
         任务：\(job.id)
         算法：\(job.algorithm == .xxh64 ? "XXH64BE" : "MD5")
         已校验文件：\(job.successfulFiles) / \(job.manifest.fileCount)
+        明确排除：\(job.excludedCount) 项（未复制、未校验；不计入 MHL 校验通过清单）
         校验只证明本次复制内容一致，不证明来源视频能够播放。
         MHL 清单位于目标根目录：\(mhlName)
 

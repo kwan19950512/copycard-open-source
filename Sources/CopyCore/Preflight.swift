@@ -52,7 +52,7 @@ public struct Preflight {
             var key = entry.relativePath.precomposedStringWithCanonicalMapping
             if !volume.caseSensitive { key = key.lowercased() }
             if !names.insert(key).inserted { blockers.append("所选文件的目标路径重名：\(entry.relativePath)") }
-            if entry.kind == .unsupported { blockers.append("不支持的文件类型：\(entry.relativePath)") }
+            if entry.kind == .unsupported { blockers.append("无法复制并校验：\(entry.relativePath)。\(entry.unsupportedReason ?? "此对象不是受支持的普通文件或目录")。可在预览中明确排除此项后继续其他文件。") }
             if let maxSize = volume.maximumFileSize, entry.size > maxSize { blockers.append("超出目标文件系统单文件大小限制：\(entry.relativePath)") }
             let target = destination.appendingPathComponent(entry.relativePath)
             if PathSafety.contains(entry.sourceURL, target) { blockers.append("目标会覆盖来源：\(entry.relativePath)") }

@@ -20,6 +20,7 @@ public struct ManifestEntry: Codable, Identifiable, Sendable {
     public var relativePath: String
     public var kind: EntryKind
     public var fingerprint: FileFingerprint
+    public var unsupportedReason: String? = nil
     public var size: Int64 { kind == .file ? fingerprint.size : 0 }
 }
 public struct CopyManifest: Codable, Sendable {
@@ -52,7 +53,8 @@ public struct ManifestBuilder {
             if !relative.isEmpty {
                 try PathSafety.validateRelative(relative)
                 entries.append(ManifestEntry(id: UUID(), sourceURL: url, relativePath: relative,
-                                             kind: effectiveKind, fingerprint: fingerprint))
+                                             kind: effectiveKind, fingerprint: fingerprint,
+                                             unsupportedReason: effectiveKind == .unsupported ? (kind == .unsupported ? FileFingerprint.unsupportedReason(url) : "Finder 替身（快捷方式），当前版本无法复制并验证其指向关系") : nil))
             }
             if effectiveKind == .directory {
                 let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
@@ -73,6 +75,13 @@ public struct ManifestBuilder {
 }
 
 extension FileFingerprint {
+    static func unsupportedReason(_ url: URL) -> String {
+        var value = stat()
+        if lstat(url.path, &value) == 0 && value.st_mode & S_IFMT == S_IFLNK {
+            return "符号链接（快捷方式），当前版本不会跟随它复制指向的内容，也不支持复制并验证链接本身"
+        }
+        return "特殊文件对象，当前版本无法按普通文件复制并校验"
+    }
     static func from(_ value: stat) -> FileFingerprint {
         FileFingerprint(size: value.st_size, device: UInt64(UInt32(bitPattern: value.st_dev)),
                         inode: value.st_ino, modifiedSeconds: Int64(value.st_mtimespec.tv_sec),

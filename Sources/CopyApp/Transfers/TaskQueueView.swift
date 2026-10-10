@@ -70,7 +70,11 @@ private struct TaskRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             if job.state == .completed {
-                Text("本次所选文件已复制并校验通过 · 新增 \(job.results.values.filter { $0.status == .copiedVerified }.count) · 已有文件校验通过 \(job.results.values.filter { $0.status == .existingVerified }.count)").font(.caption).foregroundStyle(.green)
+                Text("\(job.completionLabel) · 新增 \(job.results.values.filter { $0.status == .copiedVerified }.count) · 已有文件校验通过 \(job.results.values.filter { $0.status == .existingVerified }.count)").font(.caption).foregroundStyle(.green)
+            }
+            if job.excludedCount > 0 {
+                Text("另有 \(job.excludedCount) 项明确排除，未复制、未校验；详见报告。").font(.callout).foregroundStyle(.orange)
+                if expanded { ForEach(job.excludedEntries ?? []) { entry in Text(entry.relativePath).font(.caption).textSelection(.enabled) } }
             }
             if let message = job.message { Text(message).font(.caption).foregroundStyle(.orange) }
             if job.reportStatus == .failed { Text("素材结果已保留，但报告未保存：\(job.reportMessage ?? "")").font(.caption).foregroundStyle(.orange) }

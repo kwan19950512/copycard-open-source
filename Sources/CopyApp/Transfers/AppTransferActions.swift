@@ -49,8 +49,20 @@ extension AppModel {
                 let reserved = try Preflight.reservedBytes(jobs: jobs, volumeID: candidate.destinationVolume.id, excluding: candidate.id)
                 return try Preflight().check(manifest: candidate.manifest, destination: candidate.destination, reservedBytes: reserved)
             }.value
-            if draft?.id == candidate.id && draft?.destination == candidate.destination { draftPreflight = check }
+            if draft?.id == candidate.id && draft?.destination == candidate.destination && draft?.manifest.entries.map(\.id) == candidate.manifest.entries.map(\.id) { draftPreflight = check }
         } catch { if draft?.id == candidate.id { self.error = error.localizedDescription } }
+    }
+    func excludeUnsupportedFromDraft() {
+        guard var candidate = draft, !preparing, !acceptingDraft else { return }
+        do {
+            try candidate.excludeUnsupportedEntries()
+            draft = candidate; draftPreflight = nil; preparing = true
+            let token = UUID(); preparationID = token
+            preparationTask = Task {
+                await refreshDraftPreflight()
+                if token == preparationID { preparing = false; preparationTask = nil }
+            }
+        } catch { self.error = error.localizedDescription }
     }
     func changeDraftDestination() {
         guard draft != nil, !preparing, !acceptingDraft else { return }

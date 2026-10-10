@@ -4,6 +4,22 @@ import CopyCore
 @testable import CopyApp
 
 final class TransferInteractionTests: XCTestCase {
+    @MainActor func testExplicitExclusionRefreshesPreviewWithoutCopyingAnything() async throws {
+        let (root, source, target) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let outside = root.appendingPathComponent("outside.command")
+        try Data("generated".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: source.deletingLastPathComponent().appendingPathComponent("link.command"), withDestinationURL: outside)
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        app.prepare(sources: [source.deletingLastPathComponent()], destination: target)
+        await app.preparationTask?.value
+        XCTAssertEqual(app.draftPreflight?.canStart, false)
+        app.excludeUnsupportedFromDraft(); await app.preparationTask?.value
+        XCTAssertEqual(app.draftPreflight?.canStart, true)
+        XCTAssertEqual(app.draft?.excludedCount, 1)
+        XCTAssertEqual(app.draft?.manifest.fileCount, 1)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+        app.cancelDraft(); XCTAssertNil(app.draft)
+    }
     private func fixture() throws -> (URL, URL, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("CopyAppTests-" + UUID().uuidString)
         let source = root.appendingPathComponent("card/clip.mp4")

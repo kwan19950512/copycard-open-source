@@ -17,6 +17,21 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var reportStatus: ReportState = .pending
     public var reportPaths: [URL] = []
     public var reportMessage: String?
+    public var excludedEntries: [ManifestEntry]? = nil
+    public var excludedCount: Int { excludedEntries?.count ?? 0 }
+    public var completionLabel: String {
+        excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
+    }
+    public mutating func excludeUnsupportedEntries() throws {
+        let unsupported = manifest.entries.filter { $0.kind == .unsupported }
+        guard !unsupported.isEmpty else { return }
+        let supported = manifest.entries.filter { $0.kind != .unsupported }
+        guard supported.contains(where: { $0.kind == .file || $0.kind == .directory }) else {
+            throw CopyProblem.invalid("排除后没有可复制的文件或文件夹，请重新选择来源。")
+        }
+        excludedEntries = (excludedEntries ?? []) + unsupported
+        manifest.entries = supported
+    }
     public var successfulFiles: Int { manifest.entries.filter { $0.kind == .file && results[$0.id]?.status.verified == true }.count }
     public var problemCount: Int { results.values.filter { !$0.status.verified }.count }
     public init(manifest: CopyManifest, destination: URL, destinationVolume: VolumeInfo, algorithm: HashAlgorithm = .xxh64) {
