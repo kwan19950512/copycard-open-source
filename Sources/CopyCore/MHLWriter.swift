@@ -13,7 +13,7 @@ public enum MHLWriter {
         creator.addChild(XMLElement(name: "finishdate", stringValue: date.string(from: Date())))
         root.addChild(creator)
         for entry in job.manifest.entries where entry.kind == .file {
-            guard let result = job.results[entry.id], result.status.verified, let digest = result.digest else { continue }
+            guard let result = job.confirmedResult(for: entry.id), result.status.verified, let digest = result.digest else { continue }
             try PathSafety.validateRelative(entry.relativePath)
             let hash = XMLElement(name: "hash")
             hash.addChild(XMLElement(name: "file", stringValue: entry.relativePath))

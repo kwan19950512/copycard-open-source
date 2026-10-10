@@ -3,6 +3,7 @@ import SwiftUI
 struct ColumnBrowser: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var app: AppModel
+    var onNewFolder: () -> Void = {}
     var body: some View {
         GeometryReader { viewport in
         ScrollView(.horizontal) {
@@ -14,7 +15,10 @@ struct ColumnBrowser: View {
             }.frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
                 .background(Color(nsColor: .textBackgroundColor).contentShape(Rectangle())
                     .onTapGesture { browser.select([]) }
-                    .contextMenu { Button("在新窗口打开当前文件夹") { app.openWindow(location: browser.location) } })
+                    .contextMenu {
+                        Button("新建文件夹") { onNewFolder() }
+                        Button("在新窗口打开当前文件夹") { app.openWindow(location: browser.location) }
+                    })
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

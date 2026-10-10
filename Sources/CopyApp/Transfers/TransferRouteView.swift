@@ -4,6 +4,7 @@ import CopyCore
 /// The two ends stay visible without expanding task details.
 struct TransferRouteView: View {
     let job: TransferJob
+    var showPaths = true
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             endpoint("来源", icon: "folder.fill", title: sourceTitle,
@@ -24,11 +25,13 @@ struct TransferRouteView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(label).font(.caption).foregroundStyle(.secondary)
                 Text(title.isEmpty ? "/" : title).font(.callout.weight(.semibold)).lineLimit(1)
-                Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .truncationMode(.middle).textSelection(.enabled).help(path)
+                if showPaths {
+                    Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        .truncationMode(.middle).textSelection(.enabled)
+                }
             }
             Spacer(minLength: 0)
-        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(10).frame(maxWidth: .infinity, alignment: .leading).help(path)
             .background(color.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }

@@ -4,6 +4,7 @@ import AppKit
 struct IconBrowser: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var app: AppModel
+    var onNewFolder: () -> Void = {}
     @State private var frames: [URL: CGRect] = [:]
     @State private var marquee: CGRect?
     @State private var initialSelection: Set<URL> = []
@@ -72,7 +73,10 @@ struct IconBrowser: View {
                         if choosing { browser.select(browser.selected) }
                         choosing = false; marquee = nil
                     })
-                .contextMenu { Button("在新窗口打开当前文件夹") { app.openWindow(location: browser.location) } }
+                .contextMenu {
+                    Button("新建文件夹") { onNewFolder() }
+                    Button("在新窗口打开当前文件夹") { app.openWindow(location: browser.location) }
+                }
                 .onChange(of: browser.location) { _, _ in frames = [:]; marquee = nil; choosing = false }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
         }

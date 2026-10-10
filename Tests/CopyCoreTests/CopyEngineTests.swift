@@ -139,7 +139,8 @@ final class CopyEngineTests: XCTestCase {
         let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
         io.onWrite = { throw POSIXError(.ENOSPC) }
         let r = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
-        XCTAssertEqual(r.status, .failed); XCTAssertNotNil(r.temporaryName)
+        XCTAssertEqual(r.status, .paused); XCTAssertNotNil(r.temporaryName)
+        XCTAssertTrue(r.message?.contains("空间") == true)
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
     }
     func testPauseAndCancelPreservePartial() async throws {
@@ -151,6 +152,42 @@ final class CopyEngineTests: XCTestCase {
             XCTAssertEqual(r.status, cancel ? .cancelled : .paused); XCTAssertNotNil(r.temporaryName)
             XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
         }
+    }
+    func testResumeValidPartialChecksPrefixThenOnlyWritesRemainder() async throws {
+        let fs = try TestFiles(); let data = Data(repeating: 17, count: 3_000_000)
+        let (entry, target) = try prepare(fs, data: data)
+        let control = TransferControl(); let firstIO = ObservedIO()
+        firstIO.onWrite = { control.pause() }
+        let paused = await CopyEngine(io: firstIO).copy(entry: entry, destination: target, algorithm: .xxh64, control: control)
+        let name = try XCTUnwrap(paused.temporaryName)
+        let beforeSize = try FileFingerprint.read(target.appendingPathComponent(name)).1.size
+        let secondIO = ObservedIO()
+        let resumed = await CopyEngine(io: secondIO).copy(entry: entry, destination: target, algorithm: .xxh64, previousTemporaryName: name)
+        XCTAssertEqual(resumed.status, .copiedVerified, resumed.message ?? "")
+        XCTAssertEqual(secondIO.writtenBytes, data.count - Int(beforeSize))
+        XCTAssertEqual(secondIO.readbackBytes, data.count)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("a.mp4")), data)
+    }
+    func testCorruptPartialIsPreservedAndNeverBlindlyAppended() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs)
+        let name = ".copycard-\(entry.id.uuidString)-fixture.partial"
+        let previous = target.appendingPathComponent(name)
+        try Data("bad".utf8).write(to: previous)
+        let result = await CopyEngine().copy(entry: entry, destination: target, algorithm: .xxh64, previousTemporaryName: name)
+        XCTAssertEqual(result.status, .copiedVerified)
+        XCTAssertEqual(try String(contentsOf: previous), "bad")
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("a.mp4")), "abc")
+    }
+    func testSpaceCanDisappearAfterCopyHasStarted() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs, data: Data(repeating: 8, count: 2_100_000))
+        let io = ObservedIO(); var checks = 0
+        io.onWrite = { Thread.sleep(forTimeInterval: 0.55) }
+        let result = await CopyEngine(io: io, availableSpace: { _ in checks += 1; return checks == 1 ? 1_000_000_000 : 1024 }).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .paused)
+        XCTAssertGreaterThan(io.writtenBytes, 0)
+        XCTAssertLessThan(io.writtenBytes, Int(entry.size))
+        XCTAssertNotNil(result.temporaryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
     }
     func testFileExistsAfterPublishBeforeCheckpoint() async throws {
         let fs = try TestFiles(); let (entry, target) = try prepare(fs)

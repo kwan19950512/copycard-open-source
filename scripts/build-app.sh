@@ -20,6 +20,10 @@ esac
 mkdir -p "$bundle/Contents/MacOS"
 cp "$binary_directory/CopyCard" "$bundle/Contents/MacOS/CopyCard"
 cp scripts/Info.plist "$bundle/Contents/Info.plist"
+mkdir -p "$bundle/Contents/Resources"
+swiftc Sources/CopyApp/System/AppIcon.swift scripts/render-icon.swift -o artifacts/icon-renderer
+artifacts/icon-renderer artifacts/CopyCard.iconset
+iconutil -c icns artifacts/CopyCard.iconset -o "$bundle/Contents/Resources/CopyCard.icns"
 build_id="$(shasum -a 256 "$binary_directory/CopyCard" | awk '{print $1}')"
 plutil -insert CopyCardBuildID -string "$build_id" "$bundle/Contents/Info.plist"
 signing_identity="${COPYCARD_SIGNING_IDENTITY:--}"

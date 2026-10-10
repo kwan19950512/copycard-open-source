@@ -3,9 +3,18 @@ import Darwin
 
 public struct CopyEngine {
     private let io: FileIO
-    public init(io: FileIO = SystemFileIO()) { self.io = io }
+    private let availableSpace: (URL) throws -> Int64
+    public init(io: FileIO = SystemFileIO(), availableSpace: @escaping (URL) throws -> Int64 = CopyEngine.availableSpace) {
+        self.io = io; self.availableSpace = availableSpace
+    }
+    public static func availableSpace(_ url: URL) throws -> Int64 {
+        var info = statfs()
+        guard statfs(url.path, &info) == 0 else { throw posixFailure() }
+        return Int64(clamping: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+    }
     public func copy(entry: ManifestEntry, destination: URL, algorithm: HashAlgorithm,
                      control: TransferControl = TransferControl(),
+                     previousTemporaryName: String? = nil,
                      onProgress: (CopyProgress) -> Void = { _ in }) async -> FileCopyResult {
         var temporary: String?
         do {
@@ -54,16 +63,60 @@ public struct CopyEngine {
                 } catch let interruption as Interrupted { throw interruption }
                 catch { return FileCopyResult(entryID: entry.id, status: .conflict, message: error.localizedDescription) }
             }
-            let tempName = ".copycard-\(entry.id.uuidString)-\(UUID().uuidString).partial"
-            let out = openat(directory.fd, tempName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            var tempName = ".copycard-\(entry.id.uuidString)-\(UUID().uuidString).partial"
+            var out: Int32 = -1
+            var copied: Int64 = 0
+            var hasher = StreamingHasher(algorithm: algorithm)
+            if let previousTemporaryName,
+               previousTemporaryName.hasPrefix(".copycard-\(entry.id.uuidString)-"),
+               previousTemporaryName.hasSuffix(".partial"), !previousTemporaryName.contains("/") {
+                let candidate = openat(directory.fd, previousTemporaryName, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+                if candidate >= 0 {
+                    var candidateOpen = true
+                    var info = stat()
+                    let valid = fstat(candidate, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid() && info.st_nlink == 1 && info.st_size >= 0 && info.st_size <= entry.size
+                    if valid {
+                        temporary = previousTemporaryName
+                        do {
+                            // Compare the entire saved prefix with today's source before appending.
+                            var matches = true
+                            while copied < info.st_size {
+                                try checkControl(control)
+                                let count = Int(min(1_048_576, info.st_size - copied))
+                                let sourceBytes = try io.read(source, count: count)
+                                let savedBytes = try io.read(candidate, count: count)
+                                guard !sourceBytes.isEmpty, sourceBytes == savedBytes else { matches = false; break }
+                                hasher.update(sourceBytes); copied += Int64(sourceBytes.count)
+                                onProgress(CopyProgress(phase: .copying, relativePath: entry.relativePath, bytes: copied, total: entry.size))
+                            }
+                            try validateSource(source, entry); try directory.validate()
+                            if matches {
+                                try validateNamedFile(parent: directory.fd, name: previousTemporaryName, expected: FileFingerprint.from(info))
+                                out = candidate; tempName = previousTemporaryName
+                            } else {
+                                close(candidate); candidateOpen = false; copied = 0; hasher = StreamingHasher(algorithm: algorithm); temporary = nil
+                                guard lseek(source, 0, SEEK_SET) == 0 else { throw posixFailure() }
+                            }
+                        } catch { if candidateOpen { close(candidate) }; throw error }
+                    } else { close(candidate) }
+                }
+            }
+            if out < 0 { out = openat(directory.fd, tempName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600) }
             guard out >= 0 else { throw posixFailure() }
             temporary = tempName
             var outputOpen = true
             defer { if outputOpen { close(out) } }
-            var hasher = StreamingHasher(algorithm: algorithm)
-            var copied: Int64 = 0
+            var nextSpaceCheck = Date.distantPast
             while true {
                 try checkControl(control); try directory.validate()
+                if copied < entry.size && Date() >= nextSpaceCheck {
+                    let free = try availableSpace(destination)
+                    let reserve = max(Int64(67_108_864), entry.size / 100)
+                    guard free >= reserve + 1_048_576 else {
+                        throw SpaceInterrupted(message: "目标即时空间不足，已暂停。可用 \(free) 字节，安全余量 \(reserve) 字节；当前文件尚余 \(max(0, entry.size - copied)) 字节。已完成文件和临时文件保留，释放空间后手动继续。")
+                    }
+                    nextSpaceCheck = Date().addingTimeInterval(0.5)
+                }
                 let bytes = try io.read(source, count: 1_048_576)
                 if bytes.isEmpty { break }
                 hasher.update(bytes)
@@ -91,9 +144,14 @@ public struct CopyEngine {
             try validateNamedFile(parent: directory.fd, name: name, expected: before)
             guard try fingerprint(readback) == before else { throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过") }
             return FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: targetHash)
+        } catch let interruption as SpaceInterrupted {
+            return FileCopyResult(entryID: entry.id, status: .paused, message: interruption.message, temporaryName: temporary)
         } catch let interruption as Interrupted {
             return FileCopyResult(entryID: entry.id, status: interruption.status, temporaryName: temporary)
         } catch {
+            if (error as? POSIXError)?.code == .ENOSPC {
+                return FileCopyResult(entryID: entry.id, status: .paused, message: "目标磁盘空间已耗尽，已暂停。已完成文件及未完成临时文件保留；释放空间后手动继续并重新校验。", temporaryName: temporary)
+            }
             let status: FileCopyStatus = (error as? POSIXError)?.code == .EEXIST ? .conflict : .failed
             return FileCopyResult(entryID: entry.id, status: status, message: error.localizedDescription, temporaryName: temporary)
         }
@@ -112,6 +170,7 @@ public struct CopyEngine {
         }
     }
     private struct Interrupted: Error { var status: FileCopyStatus }
+    private struct SpaceInterrupted: Error { var message: String }
     private func checkControl(_ control: TransferControl) throws {
         if let status = control.interruption { throw Interrupted(status: status) }
         if Task.isCancelled { throw Interrupted(status: .paused) }

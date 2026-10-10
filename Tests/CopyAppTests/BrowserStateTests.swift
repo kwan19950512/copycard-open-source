@@ -2,6 +2,15 @@ import XCTest
 @testable import CopyApp
 
 final class BrowserStateTests: XCTestCase {
+    func testDirectoryTreeReadsOnlyDirectFoldersAndDoesNotFollowLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("copycard-tree-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("parent/nested"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("fixture".utf8).write(to: root.appendingPathComponent("file.txt"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("shortcut"), withDestinationURL: root.appendingPathComponent("parent"))
+        XCTAssertEqual(try DirectoryTreeModel.readChildren(root).map(\.lastPathComponent), ["parent"])
+        XCTAssertThrowsError(try DirectoryTreeModel.readChildren(root.appendingPathComponent("shortcut")))
+    }
     func testMarqueeSupportsBothDirectionsAndAdditiveSelection() {
         let a = URL(fileURLWithPath: "/tmp/a"), b = URL(fileURLWithPath: "/tmp/b")
         let frames = [a: CGRect(x: 10, y: 10, width: 30, height: 30), b: CGRect(x: 100, y: 10, width: 30, height: 30)]

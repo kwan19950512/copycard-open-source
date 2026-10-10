@@ -13,6 +13,14 @@ public actor TransferQueue {
     private var allowSharedDevice = false
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
         self.store = store; self.inspect = inspect; jobs = try store.load()
+        if try store.beginSession() {
+            for i in jobs.indices where jobs[i].state == .completed || ([.paused, .needsAttention].contains(jobs[i].state) && !jobs[i].results.isEmpty) {
+                if jobs[i].state == .completed { jobs[i].state = .needsAttention }
+                jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = nil
+                jobs[i].message = "上次程序未正常退出：此前校验记录仅为历史结果，请手动继续重新核验目标文件。旧报告不是中断后的重新确认。"
+            }
+            try store.save(jobs)
+        }
     }
     public func snapshot() -> QueueSnapshot { QueueSnapshot(jobs: jobs, progress: progress, persistenceError: persistenceError) }
     public func updates() -> AsyncStream<QueueSnapshot> {
@@ -110,6 +118,10 @@ public actor TransferQueue {
         for task in running { await task.value }
         try persist()
     }
+    public func closeSession() async throws {
+        try await pauseAllAndWait()
+        try store.endSession()
+    }
     private func pump() {
         guard persistenceError == nil else { return }
         let active = jobs.filter { runners[$0.id] != nil }
@@ -122,7 +134,7 @@ public actor TransferQueue {
         }
     }
     private func run(id: UUID, control: TransferControl) async {
-        defer { runners[id] = nil; controls[id] = nil; progress[id] = nil; emit(); pump() }
+        defer { runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; emit(); pump() }
         guard let initial = jobs.first(where: { $0.id == id }) else { return }
         do {
             // Older pre-release snapshots have no anchor; require explicit retarget instead of trusting them.
@@ -139,6 +151,9 @@ public actor TransferQueue {
             let reserved = try Preflight.reservedBytes(jobs: jobs, volumeID: initial.destinationVolume.id, excluding: id)
             let preflight = try Preflight(inspect: inspect).check(manifest: initial.manifest, destination: initial.destination, reservedBytes: reserved)
             guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
+            if let i = jobs.firstIndex(where: { $0.id == id }) {
+                jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
+            }
             let engine = CopyEngine()
             var processedBytes: Int64 = 0, verifiedFiles = 0
             for entry in initial.manifest.entries {
@@ -147,7 +162,7 @@ public actor TransferQueue {
                 }
                 try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
                 let processedBefore = processedBytes, verifiedBefore = verifiedFiles
-                let result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control) { value in
+                let result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: initial.results[entry.id]?.temporaryName) { value in
                     let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
                     Task { self.reportProgress(id: id, value: combined) }
                 }
@@ -162,7 +177,7 @@ public actor TransferQueue {
                 }
                 try persist()
                 if result.status == .paused || result.status == .cancelled {
-                    try finish(id: id, state: result.status == .paused ? .paused : .cancelled); return
+                    try finish(id: id, state: result.status == .paused ? .paused : .cancelled, message: result.message); return
                 }
                 // Device loss/space failure ends this job; other independent jobs continue.
                 if result.status == .failed {
@@ -170,7 +185,7 @@ public actor TransferQueue {
                 }
             }
             guard let job = jobs.first(where: { $0.id == id }) else { return }
-            let success = job.manifest.entries.allSatisfy { job.results[$0.id]?.status.verified == true }
+            let success = job.manifest.entries.allSatisfy { job.confirmedResult(for: $0.id)?.status.verified == true }
             try finish(id: id, state: success ? .completed : .needsAttention)
         } catch {
             try? finish(id: id, state: .needsAttention, message: error.localizedDescription)
@@ -179,12 +194,25 @@ public actor TransferQueue {
     private func finish(id: UUID, state: JobState, message: String? = nil) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[i].state = state; jobs[i].message = message; try persist()
+        if state == .completed { jobs[i].requiresReverification = false; try persist() }
         if state == .completed || state == .needsAttention { try? regenerateReport(id: id) }
     }
     private var lastProgressEmission: [UUID: Date] = [:]
+    private var rateSamples: [UUID: (date: Date, work: Double, rate: Double)] = [:]
     private func reportProgress(id: UUID, value: CopyProgress) {
         guard runners[id] != nil else { return }
-        progress[id] = value
+        var measured = value
+        let now = Date()
+        if let previous = rateSamples[id] {
+            let elapsed = now.timeIntervalSince(previous.date)
+            if elapsed >= 0.25 {
+                let instantaneous = max(0, value.jobWorkCompleted - previous.work) / elapsed
+                let rate = previous.rate > 0 ? previous.rate * 0.6 + instantaneous * 0.4 : instantaneous
+                rateSamples[id] = (now, value.jobWorkCompleted, rate)
+            }
+        } else { rateSamples[id] = (now, 0, 0) }
+        measured.workBytesPerSecond = rateSamples[id]?.rate ?? 0
+        progress[id] = measured
         if Date().timeIntervalSince(lastProgressEmission[id] ?? .distantPast) >= 0.1 {
             lastProgressEmission[id] = Date(); emit()
         }

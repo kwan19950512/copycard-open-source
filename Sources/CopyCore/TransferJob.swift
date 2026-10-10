@@ -18,6 +18,15 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var reportPaths: [URL] = []
     public var reportMessage: String?
     public var excludedEntries: [ManifestEntry]? = nil
+    public var requiresReverification: Bool? = nil
+    public var verificationStartedAt: Date? = nil
+    public func confirmedResult(for id: UUID) -> FileCopyResult? {
+        guard let result = results[id] else { return nil }
+        if requiresReverification == true {
+            guard let started = verificationStartedAt, result.completedAt >= started else { return nil }
+        }
+        return result
+    }
     public var excludedCount: Int { excludedEntries?.count ?? 0 }
     public var completionLabel: String {
         excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
@@ -32,7 +41,7 @@ public struct TransferJob: Codable, Identifiable, Sendable {
         excludedEntries = (excludedEntries ?? []) + unsupported
         manifest.entries = supported
     }
-    public var successfulFiles: Int { manifest.entries.filter { $0.kind == .file && results[$0.id]?.status.verified == true }.count }
+    public var successfulFiles: Int { manifest.entries.filter { $0.kind == .file && confirmedResult(for: $0.id)?.status.verified == true }.count }
     public var problemCount: Int { results.values.filter { !$0.status.verified }.count }
     public init(manifest: CopyManifest, destination: URL, destinationVolume: VolumeInfo, algorithm: HashAlgorithm = .xxh64) {
         self.manifest = manifest; self.destination = destination; self.destinationVolume = destinationVolume; self.algorithm = algorithm

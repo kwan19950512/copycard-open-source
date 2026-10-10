@@ -1,8 +1,29 @@
 import Foundation
+import Darwin
 
 public struct JobStore {
     public let directory: URL
     public init(directory: URL) { self.directory = directory }
+    /// Separate session marker: old jobs.json schemas and records remain compatible.
+    public func beginSession() throws -> Bool {
+        let marker = directory.appendingPathComponent("session-state")
+        let abnormal = try FileManager.default.fileExists(atPath: marker.path) && String(contentsOf: marker) != "clean"
+        try writeDurably(Data("active".utf8), to: marker)
+        return abnormal
+    }
+    public func endSession() throws { try writeDurably(Data("clean".utf8), to: directory.appendingPathComponent("session-state")) }
+    private func writeDurably(_ bytes: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try bytes.write(to: url, options: .atomic)
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw posixFailure() }
+        defer { close(fd) }
+        try SystemFileIO().synchronize(fd)
+        let parent = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else { throw posixFailure() }
+        defer { close(parent) }
+        guard fsync(parent) == 0 else { throw posixFailure() }
+    }
     private struct Envelope: Codable { var version = 1; var jobs: [TransferJob] }
     public func load() throws -> [TransferJob] {
         let url = directory.appendingPathComponent("jobs.json")
@@ -20,6 +41,6 @@ public struct JobStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let bytes = try encoder.encode(Envelope(jobs: jobs))
-        try bytes.write(to: directory.appendingPathComponent("jobs.json"), options: .atomic)
+        try writeDurably(bytes, to: directory.appendingPathComponent("jobs.json"))
     }
 }

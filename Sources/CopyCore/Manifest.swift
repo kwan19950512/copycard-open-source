@@ -87,7 +87,7 @@ extension FileFingerprint {
                         inode: value.st_ino, modifiedSeconds: Int64(value.st_mtimespec.tv_sec),
                         modifiedNanos: Int64(value.st_mtimespec.tv_nsec))
     }
-    static func read(_ url: URL) throws -> (EntryKind, FileFingerprint) {
+    public static func read(_ url: URL) throws -> (EntryKind, FileFingerprint) {
         var value = stat()
         guard lstat(url.path, &value) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let type = value.st_mode & S_IFMT

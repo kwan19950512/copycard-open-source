@@ -32,7 +32,11 @@ public struct SystemFileIO: FileIO {
             }
         }
     }
-    public func synchronize(_ fd: Int32) throws { guard fsync(fd) == 0 else { throw posixFailure() } }
+    public func synchronize(_ fd: Int32) throws {
+        guard fsync(fd) == 0 else { throw posixFailure() }
+        // Ask the device to flush its cache when supported. fsync remains mandatory.
+        if fcntl(fd, F_FULLFSYNC) != 0 && errno != EINVAL && errno != ENOTSUP && errno != ENOTTY { throw posixFailure() }
+    }
     public func openReadback(parentFD: Int32, name: String) throws -> Int32 {
         let fd = openat(parentFD, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw posixFailure() }
@@ -44,6 +48,7 @@ public struct SystemFileIO: FileIO {
     }
     public func publish(parentFD: Int32, temporaryName: String, finalName: String) throws {
         guard renameatx_np(parentFD, temporaryName, parentFD, finalName, UInt32(RENAME_EXCL)) == 0 else { throw posixFailure() }
+        guard fsync(parentFD) == 0 else { throw posixFailure() }
     }
 }
 

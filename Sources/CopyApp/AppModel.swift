@@ -28,8 +28,12 @@ import CopyCore
     var eventMonitor: Any?
     var sessionsStarted = Set<UUID>()
     private var controllers: [UUID: BrowserWindowController] = [:]
+    private let dockProgress = CopyDockView()
     init(storage: URL? = nil) {
-        let directory = storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CopyCard")
+        var directory = storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CopyCard")
+        #if DEBUG
+        if storage == nil, let fixture = ProcessInfo.processInfo.environment["COPYCARD_UI_STORAGE"] { directory = URL(fileURLWithPath: fixture) }
+        #endif
         do { queue = try TransferQueue(store: JobStore(directory: directory)) }
         catch { queue = nil; self.error = "无法加载任务记录，原记录已保留：\(error.localizedDescription)" }
         recent = (UserDefaults.standard.stringArray(forKey: "recentLocations") ?? []).map { URL(fileURLWithPath: $0) }
@@ -41,6 +45,13 @@ import CopyCore
                         old.state == .running && value.jobs.first(where: { $0.id == old.id })?.state != .running
                     }
                     snapshot = value; power.update(activeCount: value.jobs.filter { $0.state == .running }.count)
+                    if Bundle.main.bundleIdentifier?.hasPrefix("local.copycard.app") == true {
+                        let overview = QueueOverview(value)
+                        NSApp.dockTile.badgeLabel = overview.activeCount > 0 ? String(overview.activeCount) : nil
+                        dockProgress.fraction = overview.fraction
+                        NSApp.dockTile.contentView = overview.activeCount > 0 ? dockProgress : nil
+                        NSApp.dockTile.display()
+                    }
                     if stopped {
                         for workspace in registry.workspaces { workspace.left.refresh(); workspace.right?.refresh() }
                     }
