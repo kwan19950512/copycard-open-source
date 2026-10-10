@@ -181,7 +181,11 @@ struct BrowserView: View {
         }
     }
     private func sidebar(_ name: String, _ icon: String, _ url: URL) -> some View {
-        DirectoryTreeRow(name: name, icon: icon, url: url, tree: tree, browser: browser, app: app)
+        ForEach(tree.visibleNodes(root: url)) { node in
+            DirectoryTreeRow(name: node.depth == 0 ? name : node.url.lastPathComponent,
+                             icon: node.depth == 0 ? icon : "folder", url: node.url,
+                             depth: node.depth, tree: tree, browser: browser, app: app)
+        }
     }
     private func chooseLocation() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false

@@ -2,10 +2,26 @@ import SwiftUI
 import CopyCore
 
 @MainActor final class DirectoryTreeModel: ObservableObject {
+    struct Node: Identifiable {
+        let url: URL
+        let depth: Int
+        var id: URL { url }
+    }
     @Published var expanded: Set<URL> = []
     @Published var children: [URL: [URL]] = [:]
     @Published var errors: [URL: String] = [:]
     @Published var loading: Set<URL> = []
+    func visibleNodes(root: URL) -> [Node] {
+        var result: [Node] = []
+        func append(_ url: URL, depth: Int) {
+            result.append(Node(url: url, depth: depth))
+            if expanded.contains(url) {
+                for child in children[url] ?? [] { append(child, depth: depth + 1) }
+            }
+        }
+        append(root, depth: 0)
+        return result
+    }
     func toggle(_ url: URL) {
         if expanded.contains(url) { expanded.remove(url); return }
         expanded.insert(url)
@@ -53,9 +69,6 @@ struct DirectoryTreeRow: View {
             if tree.expanded.contains(url) {
                 if tree.loading.contains(url) { ProgressView().controlSize(.mini).padding(.leading, CGFloat(depth + 1) * 13 + 20) }
                 if let error = tree.errors[url] { Text(error).font(.caption2).foregroundStyle(.secondary).padding(.leading, 20).help(error) }
-                ForEach(tree.children[url] ?? [], id: \.self) { child in
-                    AnyView(DirectoryTreeRow(name: child.lastPathComponent, icon: "folder", url: child, depth: depth + 1, tree: tree, browser: browser, app: app))
-                }
             }
         }
     }

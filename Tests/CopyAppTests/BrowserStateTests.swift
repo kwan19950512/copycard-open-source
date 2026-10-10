@@ -2,6 +2,15 @@ import XCTest
 @testable import CopyApp
 
 final class BrowserStateTests: XCTestCase {
+    @MainActor func testTreeChildrenHaveIndependentRowIdentitiesAndDepth() {
+        let model = DirectoryTreeModel()
+        let root = URL(fileURLWithPath: "/tmp/tree"), child = URL(fileURLWithPath: "/tmp/tree/child"), target = URL(fileURLWithPath: "/tmp/tree/child/target")
+        model.children = [root: [child], child: [target]]; model.expanded = [root, child]
+        XCTAssertEqual(model.visibleNodes(root: root).map(\.url), [root, child, target])
+        XCTAssertEqual(model.visibleNodes(root: root).map(\.depth), [0, 1, 2])
+        model.expanded = [root]
+        XCTAssertEqual(model.visibleNodes(root: root).map(\.url), [root, child])
+    }
     func testDirectoryTreeReadsOnlyDirectFoldersAndDoesNotFollowLinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("copycard-tree-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("parent/nested"), withIntermediateDirectories: true)
