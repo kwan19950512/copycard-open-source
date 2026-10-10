@@ -15,6 +15,7 @@ struct WorkspaceView: View {
                 Image(systemName: "externaldrive.badge.checkmark").foregroundStyle(.blue)
                 Text("拷卡").font(.headline)
                 Spacer()
+                Button { app.presentDirectoryAccess(in: workspace.id) } label: { Label("访问权限", systemImage: "folder.badge.person.crop") }
                 AIEntryButton(browser: workspace.activeBrowser, app: app, review: $aiReview, preparing: $preparingAI)
                 if workspace.right != nil {
                     Button("拆成两个窗口") { app.split(workspace) }
@@ -66,6 +67,7 @@ struct WorkspaceView: View {
             Button("知道了") { app.error = nil }
         } message: { Text(app.error ?? "") }
         .sheet(item: $aiReview) { AIReviewView(model: $0, app: app) }
+        .sheet(isPresented: Binding(get: { app.showDirectoryAccess && app.directoryAccessWorkspaceID == workspace.id }, set: { if !$0 && app.directoryAccessWorkspaceID == workspace.id { app.showDirectoryAccess = false } })) { DirectoryAccessView(access: app.directoryAccess) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in app.refreshClipboardSelection() }
     }
 }
@@ -97,6 +99,11 @@ struct BrowserView: View {
                                 Button { app.eject(volume) } label: { Image(systemName: "eject") }.buttonStyle(.borderless).help("手动推出")
                             }
                         }
+                    }
+                }
+                if !app.directoryAccess.locations.isEmpty {
+                    Section("已选择的访问位置") {
+                        ForEach(app.directoryAccess.locations, id: \.self) { url in sidebar(url.lastPathComponent, "folder.badge.person.crop", url) }
                     }
                 }
                 if !app.recent.isEmpty {
@@ -179,7 +186,11 @@ struct BrowserView: View {
     }
     private func chooseLocation() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url { browser.navigate(url); app.remember(url) }
+        if panel.runModal() == .OK, let url = panel.url {
+            do { try app.directoryAccess.recordSelection([url], confirmBuild: false) }
+            catch { app.error = "位置已选中，但未能保存访问记录：\(error.localizedDescription)" }
+            browser.navigate(url); app.remember(url)
+        }
     }
     private func chooseDestination(currentFolder: Bool = false) {
         let sources = currentFolder ? [browser.location] : Array(browser.selected)

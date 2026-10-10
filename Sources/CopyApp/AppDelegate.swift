@@ -9,6 +9,10 @@ import CopyCore
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         AppModel.shared.openWindow(); AppModel.shared.installKeyboardCommands(); NSApp.activate(ignoringOtherApps: true)
+        if AppModel.shared.directoryAccess.needsPrompt {
+            AppModel.shared.directoryAccess.notePromptShown()
+            AppModel.shared.presentDirectoryAccess()
+        }
         #if DEBUG
         // Developer-only, opt-in visual fixture. No API request or credential access.
         if let path = ProcessInfo.processInfo.environment["COPYCARD_AI_UI_FIXTURE"],

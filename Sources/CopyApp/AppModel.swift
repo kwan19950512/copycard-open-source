@@ -5,6 +5,9 @@ import CopyCore
 @MainActor final class AppModel: ObservableObject {
     static let shared = AppModel()
     let registry = WindowRegistry()
+    let directoryAccess = DirectoryAccess()
+    @Published var showDirectoryAccess = false
+    @Published var directoryAccessWorkspaceID: UUID?
     let aiService = AIServiceState()
     let queue: TransferQueue?
     @Published var snapshot = QueueSnapshot(jobs: [], progress: [:], persistenceError: nil)
@@ -64,6 +67,10 @@ import CopyCore
     }
     func openWindow(location: URL? = nil) {
         show(registry.create(location: location ?? FileManager.default.homeDirectoryForCurrentUser))
+    }
+    func presentDirectoryAccess(in workspaceID: UUID? = nil) {
+        directoryAccessWorkspaceID = workspaceID ?? controllers.first(where: { $0.value.window == NSApp.keyWindow })?.key ?? registry.workspaces.first?.id
+        showDirectoryAccess = directoryAccessWorkspaceID != nil
     }
     private func show(_ workspace: WorkspaceModel) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
