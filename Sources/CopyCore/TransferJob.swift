@@ -14,6 +14,21 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var results: [UUID: FileCopyResult] = [:]
     public var message: String?
     public var createdAt: Date = Date()
+    public var endedAt: Date? = nil
+    public var historicalEndDate: Date? {
+        endedAt ?? (state == .completed ? results.values.map(\.completedAt).max() : nil)
+    }
+    public var displayName: String {
+        let names = manifest.selections.map { $0.root.lastPathComponent }
+        return names.count > 1 ? "\(names.first ?? "素材") 等 \(names.count) 项" : (names.first ?? "素材拷贝")
+    }
+    public static func displayOrder(_ jobs: [TransferJob]) -> [TransferJob] {
+        let activeStates: Set<JobState> = [.pending, .queued, .running, .paused]
+        return jobs.filter { activeStates.contains($0.state) } + jobs.filter { !activeStates.contains($0.state) }.sorted {
+            let a = $0.historicalEndDate ?? $0.createdAt, b = $1.historicalEndDate ?? $1.createdAt
+            return a != b ? a > b : $0.id.uuidString < $1.id.uuidString
+        }
+    }
     public var reportStatus: ReportState = .pending
     public var reportPaths: [URL] = []
     public var reportMessage: String?

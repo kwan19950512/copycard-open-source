@@ -8,15 +8,12 @@ import CopyCore
     #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        if Bundle.main.bundleIdentifier == "local.copycard.app" { AppModel.shared.notifications.install() }
         var startLocation: URL?
         #if DEBUG
         startLocation = ProcessInfo.processInfo.environment["COPYCARD_UI_LOCATION"].map { URL(fileURLWithPath: $0) }
         #endif
         AppModel.shared.openWindow(location: startLocation); AppModel.shared.installKeyboardCommands(); NSApp.activate(ignoringOtherApps: true)
-        if AppModel.shared.directoryAccess.needsPrompt && ProcessInfo.processInfo.environment["COPYCARD_UI_STORAGE"] == nil {
-            AppModel.shared.directoryAccess.notePromptShown()
-            AppModel.shared.presentDirectoryAccess()
-        }
         #if DEBUG
         // Developer-only, opt-in visual fixture. No API request or credential access.
         if let path = ProcessInfo.processInfo.environment["COPYCARD_AI_UI_FIXTURE"],

@@ -30,12 +30,12 @@ struct TaskQueueView: View {
                         .disabled(!app.snapshot.jobs.contains { $0.state == .pending })
                 }
                 if app.queueExpanded { Text("每次复制都完整校验").font(.caption).foregroundStyle(.secondary) }
-            }.padding(12).background(Color(nsColor: .windowBackgroundColor))
+            }.padding(12).background(.thinMaterial)
             if let error = app.snapshot.persistenceError { Text(error).foregroundStyle(.red).padding(8) }
             if app.queueExpanded {
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(app.snapshot.jobs) { job in
+                        ForEach(TransferJob.displayOrder(app.snapshot.jobs)) { job in
                             TaskRow(job: job, progress: app.snapshot.progress[job.id], app: app)
                         }
                     }.padding(10)
@@ -64,6 +64,10 @@ private struct TaskRow: View {
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }
             }
             TransferRouteView(job: job, showPaths: false)
+            if let date = job.historicalEndDate {
+                Text("\(job.state == .completed ? "完成于" : "结束于") \(AppTime.minute(date))\(job.endedAt == nil ? "（历史记录）" : "")")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
             if let progress {
                 ProgressView(value: progress.jobWorkCompleted, total: max(1, progress.jobWorkTotal))
                 Text("本次已校验 \(progress.verifiedFiles) / \(progress.totalFiles) 个文件 · \(job.problemCount) 项待处理").font(.caption).foregroundStyle(.secondary)
@@ -102,7 +106,8 @@ private struct TaskRow: View {
                 ForEach(job.manifest.selections, id: \.root) { source in
                     Button("打开来源：" + source.root.lastPathComponent) {
                         let directory = job.manifest.entries.contains { $0.sourceURL == source.root && $0.kind == .directory }
-                        app.openWindow(location: directory || !source.includeRoot ? source.root : source.root.deletingLastPathComponent())
+                        if directory || !source.includeRoot { NSWorkspace.shared.open(source.root) }
+                        else { NSWorkspace.shared.activateFileViewerSelecting([source.root]) }
                     }
                 }
                 Button("打开目标文件夹") { app.openWindow(location: job.destination) }

@@ -67,7 +67,7 @@ public actor TransferQueue {
         guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
         let batch = UUID()
         for i in jobs.indices where ids.contains(jobs[i].id) && runners[jobs[i].id] == nil && jobs[i].state != .completed {
-            jobs[i].state = .queued; jobs[i].batchID = batch; jobs[i].message = nil
+            jobs[i].state = .queued; jobs[i].batchID = batch; jobs[i].message = nil; jobs[i].endedAt = nil
         }
         try persist(); pump()
     }
@@ -78,7 +78,7 @@ public actor TransferQueue {
     }
     public func cancel(id: UUID) throws {
         if let control = controls[id] { control.cancel() }
-        else if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .completed { jobs[i].state = .cancelled }
+        else if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .completed { jobs[i].state = .cancelled; jobs[i].endedAt = Date() }
         try persist()
     }
     public func retry(id: UUID) throws { try start(ids: [id]) }
@@ -109,7 +109,7 @@ public actor TransferQueue {
         jobs = ids.compactMap { byID[$0] }; try persist(); pump()
     }
     public func configureConcurrency(limit: Int, allowSharedDevice: Bool) {
-        maximumConcurrent = min(8, max(1, limit)); self.allowSharedDevice = allowSharedDevice; pump()
+        maximumConcurrent = min(2, max(1, limit)); self.allowSharedDevice = allowSharedDevice; pump()
     }
     public func pauseAllAndWait() async throws {
         for i in jobs.indices where jobs[i].state == .queued { jobs[i].state = .paused }
@@ -148,7 +148,7 @@ public actor TransferQueue {
                     throw CopyProblem.invalid("来源设备身份无法确认，请重新选择")
                 }
             }
-            let reserved = try Preflight.reservedBytes(jobs: jobs, volumeID: initial.destinationVolume.id, excluding: id)
+            let reserved = try Preflight.reservedBytes(jobs: jobs.filter { $0.state == .running }, volumeID: initial.destinationVolume.id, excluding: id)
             let preflight = try Preflight(inspect: inspect).check(manifest: initial.manifest, destination: initial.destination, reservedBytes: reserved)
             guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
             if let i = jobs.firstIndex(where: { $0.id == id }) {
@@ -193,7 +193,9 @@ public actor TransferQueue {
     }
     private func finish(id: UUID, state: JobState, message: String? = nil) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[i].state = state; jobs[i].message = message; try persist()
+        jobs[i].state = state; jobs[i].message = message
+        if [.completed, .needsAttention, .cancelled].contains(state) { jobs[i].endedAt = Date() }
+        try persist()
         if state == .completed { jobs[i].requiresReverification = false; try persist() }
         if state == .completed || state == .needsAttention { try? regenerateReport(id: id) }
     }

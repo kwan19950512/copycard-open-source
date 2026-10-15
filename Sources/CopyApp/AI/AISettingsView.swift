@@ -15,7 +15,7 @@ struct AISettingsView: View {
                     Text("MD5").tag(HashAlgorithm.md5.rawValue)
                 }
                 Text("两者都用于发现复制错误；均不能替代防篡改签名。切换仅影响新建任务，完整读回校验始终开启。").font(.caption).foregroundStyle(.secondary)
-                Stepper("最多同时执行 \(limit) 项", value: $limit, in: 1...8)
+                Stepper("最多同时执行 \(min(2, max(1, limit))) 项", value: $limit, in: 1...2)
                 Toggle("允许同一物理设备同时执行多项任务（高级）", isOn: $sharedDevice)
                 Text("默认让共用设备的任务排队；强制并行可能降低速度。").font(.caption).foregroundStyle(.secondary)
                 Toggle("完成和异常通知播放声音", isOn: $sound)

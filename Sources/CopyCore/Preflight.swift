@@ -7,6 +7,10 @@ public struct PreflightResult: Sendable {
     public var projectedFree: Int64?
     public var immediateFree: Int64?
     public var importantCapacity: Int64?
+    public var remainingBytes: Int64 = 0
+    public var reservedBytes: Int64 = 0
+    public var safetyReserve: Int64 = 0
+    public var checkedAt: Date = Date()
     public var canStart: Bool { blockers.isEmpty }
 }
 public struct Preflight {
@@ -26,10 +30,17 @@ public struct Preflight {
     }
     public static func reservedBytes(jobs: [TransferJob], volumeID: String, excluding: UUID? = nil) throws -> Int64 {
         var total: Int64 = 0
-        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID && [.pending,.queued,.running,.paused].contains(job.state) {
-            let bytes = try remainingWriteBytes(manifest: job.manifest, destination: job.destination)
-            let (next, overflow) = total.addingReportingOverflow(bytes)
-            guard !overflow else { throw CopyProblem.invalid("排队容量超出可计算范围") }; total = next
+        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID && [.queued,.running].contains(job.state) {
+            _ = try PathSafety.directoryWithoutLinks(job.destination)
+            for entry in job.manifest.entries where entry.kind == .file {
+                let path = job.destination.appendingPathComponent(entry.relativePath).standardizedFileURL
+                do { _ = try FileFingerprint.read(path) }
+                catch let error as POSIXError where error.code == .ENOENT {
+                    // Separate jobs can hold separate partial files, even for the same final path.
+                    let (next, overflow) = total.addingReportingOverflow(entry.size)
+                    guard !overflow, entry.size >= 0 else { throw CopyProblem.invalid("排队容量超出可计算范围") }; total = next
+                }
+            }
         }
         return total
     }
@@ -67,16 +78,19 @@ public struct Preflight {
                 conflicts.append(entry.relativePath)
             }
         }
-        let remaining = (try? Self.remainingWriteBytes(manifest: manifest, destination: destination)) ?? manifest.totalBytes
+        let remaining: Int64
+        do { remaining = try Self.remainingWriteBytes(manifest: manifest, destination: destination) }
+        catch { remaining = manifest.totalBytes; blockers.append("无法检查目标现有文件，不能确定剩余写入量：\(error.localizedDescription)") }
         let reserve = max(Int64(67_108_864), remaining / 100)
         let (base, overflow1) = remaining.addingReportingOverflow(max(0, reservedBytes))
         let (required, overflow2) = base.addingReportingOverflow(reserve)
         if overflow1 || overflow2 { blockers.append("所需容量超出可计算范围") }
         if let free = volume.immediateFree {
-            if free < required { blockers.append("即时可用空间不足；可清理空间尚未释放") }
+            if free < required { blockers.append("即时可用空间不足：还差 \(max(0, required - free)) 字节（含其他任务预留和安全余量）。释放目标盘空间后重新检查；系统可清理容量不等于已经释放。") }
         } else { blockers.append("无法确定即时可用容量，请重新连接目标") }
         return PreflightResult(blockers: blockers, conflicts: conflicts, requiredBytes: required,
                                projectedFree: overflow1 || overflow2 ? nil : volume.immediateFree.map { $0 - base },
-                               immediateFree: volume.immediateFree, importantCapacity: volume.importantCapacity)
+                               immediateFree: volume.immediateFree, importantCapacity: volume.importantCapacity,
+                               remainingBytes: remaining, reservedBytes: max(0, reservedBytes), safetyReserve: reserve)
     }
 }

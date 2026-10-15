@@ -27,6 +27,9 @@ public struct CopyManifest: Codable, Sendable {
     public var selections: [SourceSelection]
     public var entries: [ManifestEntry]
     public var volumes: [VolumeInfo]
+    public init(selections: [SourceSelection], entries: [ManifestEntry], volumes: [VolumeInfo]) {
+        self.selections = selections; self.entries = entries; self.volumes = volumes
+    }
     public var totalBytes: Int64 { entries.reduce(0) { $0 + $1.size } }
     public var fileCount: Int { entries.filter { $0.kind == .file }.count }
 }

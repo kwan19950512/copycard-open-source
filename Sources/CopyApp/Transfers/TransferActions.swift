@@ -2,6 +2,31 @@ import Foundation
 import CopyCore
 
 struct TransferActions {
+    func prepareBatch(sources: [URL], destination: URL, algorithm: HashAlgorithm = .xxh64) async throws -> [TransferJob] {
+        let combined = try await prepare(sources: sources, destination: destination, algorithm: algorithm)
+        return try await Task.detached {
+            try Self.partition(combined, inspect: VolumeInspector().inspect)
+        }.value
+    }
+    static func partition(_ combined: TransferJob, inspect: (URL) throws -> VolumeInfo) throws -> [TransferJob] {
+        var groups: [String: [SourceSelection]] = [:]; var order: [String] = []
+        for source in combined.manifest.selections {
+            let volume = try inspect(source.root)
+            if groups[volume.id] == nil { order.append(volume.id) }
+            groups[volume.id, default: []].append(source)
+        }
+        return order.map { id in
+            let roots = groups[id]!
+            // Membership is lexical: resolving links here would silently omit unsupported shortcuts.
+            let entries = combined.manifest.entries.filter { entry in roots.contains {
+                let root = $0.root.standardizedFileURL.pathComponents
+                return entry.sourceURL.standardizedFileURL.pathComponents.starts(with: root)
+            } }
+            let volumes = combined.manifest.volumes.filter { $0.id == id }
+            let manifest = CopyManifest(selections: roots, entries: entries, volumes: volumes)
+            return TransferJob(manifest: manifest, destination: combined.destination, destinationVolume: combined.destinationVolume, algorithm: combined.algorithm)
+        }
+    }
     func prepare(sources: [URL], destination: URL, algorithm: HashAlgorithm = .xxh64) async throws -> TransferJob {
         try await Task.detached {
             let target = destination.standardizedFileURL.resolvingSymlinksInPath()
@@ -19,6 +44,7 @@ struct TransferActions {
             updated.destination = destination; updated.destinationVolume = try VolumeInspector().inspect(destination)
             updated.destinationAnchor = try DestinationAnchor.capture(destination)
             updated.state = .pending; updated.results = [:]; updated.message = nil
+            updated.endedAt = nil; updated.verificationStartedAt = nil; updated.requiresReverification = nil
             updated.reportStatus = .pending; updated.reportPaths = []; updated.reportMessage = nil
             return updated
         }.value

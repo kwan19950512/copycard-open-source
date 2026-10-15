@@ -22,7 +22,8 @@ public struct VolumeInfo: Codable, Sendable {
 public struct VolumeInspector {
     public init() {}
     public func inspect(_ url: URL) throws -> VolumeInfo {
-        let existing = try PathSafety.existingAncestor(url)
+        var existing = URL(fileURLWithPath: try PathSafety.existingAncestor(url).path)
+        existing.removeAllCachedResourceValues()
         let values = try existing.resourceValues(forKeys: [.volumeUUIDStringKey, .volumeNameKey, .volumeURLKey,
             .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
             .volumeIsReadOnlyKey, .volumeSupportsCaseSensitiveNamesKey])

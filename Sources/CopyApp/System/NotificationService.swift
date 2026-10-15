@@ -2,23 +2,32 @@ import Foundation
 import UserNotifications
 import CopyCore
 
-@MainActor final class NotificationService {
-    private var notifiedBatches = Set<UUID>()
-    private var notifiedProblems = Set<UUID>()
+@MainActor final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
+    private var delivered = Set<String>()
+    func install() { UNUserNotificationCenter.current().delegate = self }
     func requestPermission() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
     func update(_ jobs: [TransferJob]) {
-        for job in jobs where job.state == .needsAttention && !notifiedProblems.contains(job.id) {
-            notifiedProblems.insert(job.id)
-            send(title: "拷卡需要处理", message: job.message ?? "有 \(job.problemCount) 个文件未完成，请查看任务详情")
+        for job in jobs where [.completed, .needsAttention, .cancelled].contains(job.state) {
+            guard let ended = job.endedAt else { continue }
+            let key = job.id.uuidString + String(ended.timeIntervalSince1970) + job.state.rawValue
+            guard delivered.insert(key).inserted else { continue }
+            let message = Self.message(for: job)
+            send(title: message.title, message: message.body)
         }
-        for batch in Set(jobs.compactMap(\.batchID)) where !notifiedBatches.contains(batch) {
-            let group = jobs.filter { $0.batchID == batch }
-            if !group.isEmpty && group.allSatisfy({ [.completed, .needsAttention, .cancelled].contains($0.state) }) {
-                notifiedBatches.insert(batch)
-                let excluded = group.reduce(0) { $0 + $1.excludedCount }
-                send(title: "本批拷贝已结束", message: "\(group.filter { $0.state == .completed }.count) 项任务的复制范围校验通过，\(group.filter { $0.state == .needsAttention }.count) 项待处理" + (excluded > 0 ? "；另有 \(excluded) 个对象明确排除，未复制、未校验" : ""))
-            }
-        }
+    }
+    static func message(for job: TransferJob) -> (title: String, body: String) {
+        let title: String
+        if job.state == .completed { title = job.excludedCount == 0 ? "拷贝并校验完成" : "复制范围校验通过（有排除项）" }
+        else { title = job.state == .cancelled ? "拷贝任务已取消" : "拷贝未全部完成，需要处理" }
+        let timestamp = job.historicalEndDate.map(AppTime.minute) ?? "未记录"
+        var body = "\(job.displayName)\n目标：\(job.destination.path)\n\(job.state == .completed ? "完成" : "结束")时间：\(timestamp)"
+        if job.excludedCount > 0 { body += "\n\(job.excludedCount) 项明确排除，未复制、未校验" }
+        if job.state == .needsAttention { body += "\n" + (job.message ?? "有 \(job.problemCount) 项待处理，请查看详情") }
+        if job.reportStatus == .failed { body += "\n报告未保存，请查看任务详情" }
+        return (title, body)
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler(notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound])
     }
     private func send(title: String, message: String) {
         let content = UNMutableNotificationContent(); content.title = title; content.body = message

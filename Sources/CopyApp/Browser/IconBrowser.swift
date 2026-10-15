@@ -16,6 +16,7 @@ struct IconBrowser: View {
     }
     var body: some View {
         GeometryReader { viewport in
+        ScrollViewReader { proxy in
         ScrollView {
             ZStack(alignment: .topLeading) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: browser.iconSize + 48), spacing: 12)], spacing: 18) {
@@ -24,7 +25,7 @@ struct IconBrowser: View {
                         Image(nsImage: SystemFileIcon.image(for: item)).resizable().scaledToFit()
                             .frame(width: browser.iconSize, height: browser.iconSize)
                         Text(item.name).font(.callout).lineLimit(2).multilineTextAlignment(.center).frame(height: 34)
-                    }.padding(8).frame(maxWidth: .infinity)
+                    }.padding(8).frame(maxWidth: .infinity).id(item.url)
                         .background(browser.selected.contains(item.url) ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 8))
                         .contentShape(Rectangle())
                         .background(GeometryReader { geometry in
@@ -79,6 +80,9 @@ struct IconBrowser: View {
                 }
                 .onChange(of: browser.location) { _, _ in frames = [:]; marquee = nil; choosing = false }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
+            .onChange(of: browser.revealedURL) { _, url in if let url { proxy.scrollTo(url, anchor: .center) } }
+            .onAppear { if let url = browser.revealedURL { proxy.scrollTo(url, anchor: .center) } }
+        }
         }
     }
 }

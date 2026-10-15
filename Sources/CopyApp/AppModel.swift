@@ -14,10 +14,18 @@ import CopyCore
     @Published var error: String?
     @Published var recent: [URL] = []
     @Published var draft: TransferJob?
+    @Published var additionalDrafts: [TransferJob] = []
+    var draftJobs: [TransferJob] { draft.map { [$0] + additionalDrafts } ?? [] }
+    @Published var draftChecks: [URL: PreflightResult] = [:]
     @Published var draftPreflight: PreflightResult?
     @Published var preparing = false
     @Published var acceptingDraft = false
     @Published var copiedSources: [URL] = []
+    @Published var copiedBytes: Int64? = 0
+    @Published var copiedStatisticsFailed = false
+    @Published var shelfExpanded = false
+    var shelfStatisticsID = UUID()
+    var preflightID = UUID()
     var copiedPasteboardChange = -1
     var preparationTask: Task<Void, Never>?
     var hasDraftActivity: Bool { preparing || draft != nil || acceptingDraft }
@@ -49,6 +57,8 @@ import CopyCore
                         let overview = QueueOverview(value)
                         NSApp.dockTile.badgeLabel = overview.activeCount > 0 ? String(overview.activeCount) : nil
                         dockProgress.fraction = overview.fraction
+                        dockProgress.frame = NSRect(origin: .zero, size: NSApp.dockTile.size)
+                        dockProgress.needsDisplay = true
                         NSApp.dockTile.contentView = overview.activeCount > 0 ? dockProgress : nil
                         NSApp.dockTile.display()
                     }
@@ -117,5 +127,6 @@ import CopyCore
 
 func bytesLabel(_ value: Int64?) -> String {
     guard let value else { return "正在统计…" }
+    if value == 0 { return "0 字节" }
     return ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
 }

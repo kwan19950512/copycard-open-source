@@ -6,7 +6,7 @@ public enum DeviceScheduler {
         var occupying = active
         var result: [UUID] = []
         for job in jobs where job.state == .queued && !active.contains(where: { $0.id == job.id }) {
-            guard occupying.count < max(1, limit) else { break }
+            guard occupying.count < min(2, max(1, limit)) else { break }
             let candidate = devices(job)
             let conflict = !allowSharedDevice && occupying.contains { other in
                 guard let a = candidate, let b = devices(other) else { return true }

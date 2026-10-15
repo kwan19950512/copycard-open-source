@@ -8,29 +8,45 @@ struct TransferPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(app.snapshot.jobs.contains(where: { $0.id == job.id }) ? "更换目标预览 · 尚未应用" : "拷贝预览 · 尚未加入队列", systemImage: "doc.on.doc").font(.headline)
+                Label(app.snapshot.jobs.contains(where: { $0.id == job.id }) ? "更换目标预览 · 尚未应用" : "拷贝预览 · \(app.draftJobs.count) 项独立任务 · 尚未加入队列", systemImage: "doc.on.doc").font(.headline)
                 Spacer()
                 Button("取消预览", role: .cancel) { app.cancelDraft() }
                     .keyboardShortcut(.cancelAction).disabled(app.acceptingDraft)
             }
-            HStack(alignment: .top) {
-                TransferRouteView(job: job)
-            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(app.draftJobs) { candidate in
+                        HStack {
+                            TransferRouteView(job: candidate, showPaths: app.draftJobs.count == 1)
+                            if app.draftJobs.count > 1 { Button("更换目标…") { app.changeDraftDestination(jobID: candidate.id) }.disabled(app.preparing || app.acceptingDraft) }
+                        }
+                    }
+                }
+            }.frame(height: app.draftJobs.count == 1 ? 100 : min(170, CGFloat(app.draftJobs.count) * 75))
             HStack {
-                Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes))").bold()
+                Text("\(app.draftJobs.reduce(0) { $0 + $1.manifest.fileCount }) 个文件 · \(bytesLabel(app.draftJobs.reduce(Int64(0)) { $0 + $1.manifest.totalBytes }))").bold()
                 Text(job.algorithm == .xxh64 ? "XXH64BE · 完整校验" : "MD5 · 完整校验").foregroundStyle(.secondary)
                 Spacer()
                 Button("更换目标…") { app.changeDraftDestination() }.disabled(app.preparing || app.acceptingDraft)
             }.font(.callout)
             if let check = app.draftPreflight {
-                Text("即时可用 \(bytesLabel(check.immediateFree)) · 系统含可清理空间容量 \(bytesLabel(check.importantCapacity))（未按已释放计算）").font(.caption).foregroundStyle(.secondary)
-                Text("计入队列后预计剩余 \(bytesLabel(check.projectedFree)) · 含至少 64 MiB 空间余量").font(.caption).foregroundStyle(.secondary)
+                ForEach(app.draftChecks.keys.sorted(by: { $0.path < $1.path }), id: \.self) { destination in
+                    if let value = app.draftChecks[destination] {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(destination.path).lineLimit(1).truncationMode(.middle)
+                            Text("即时可用 \(bytesLabel(value.immediateFree)) · 含可清理容量 \(bytesLabel(value.importantCapacity))（不按已释放计算）")
+                            Text("本次需写入 \(bytesLabel(value.remainingBytes)) · 其他任务/同盘目标预留 \(bytesLabel(value.reservedBytes)) · 安全余量 \(bytesLabel(value.safetyReserve))")
+                            Text("检查于 \(AppTime.minute(value.checkedAt)) · 加入后预计剩余 \(bytesLabel(value.projectedFree))")
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Button("重新检查空间") { app.recheckDraftSpace() }.disabled(app.preparing || app.acceptingDraft)
                 if !check.blockers.isEmpty {
                     ScrollView { Text(check.blockers.joined(separator: "\n")).font(.callout).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 80)
                 }
                 if !check.conflicts.isEmpty { Text("\(check.conflicts.count) 项同名文件会先完整校验；内容不同则留待处理。").font(.caption).foregroundStyle(.orange) }
             } else { ProgressView("正在检查空间和路径…").controlSize(.small) }
-            let unsupported = job.manifest.entries.filter { $0.kind == .unsupported }
+            let unsupported = app.draftJobs.flatMap { $0.manifest.entries }.filter { $0.kind == .unsupported }
             if !unsupported.isEmpty {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -42,13 +58,14 @@ struct TransferPreview: View {
                         .disabled(app.preparing || app.acceptingDraft)
                 }.padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
             }
-            if job.excludedCount > 0 {
-                DisclosureGroup("已由你排除 \(job.excludedCount) 项：未复制、未校验") {
-                    ScrollView { ForEach(job.excludedEntries ?? []) { entry in Text(entry.relativePath).font(.caption).frame(maxWidth: .infinity, alignment: .leading) } }.frame(maxHeight: 70)
+            let excluded = app.draftJobs.flatMap { $0.excludedEntries ?? [] }
+            if !excluded.isEmpty {
+                DisclosureGroup("已由你排除 \(excluded.count) 项：未复制、未校验") {
+                    ScrollView { ForEach(excluded) { entry in Text(entry.relativePath).font(.caption).frame(maxWidth: .infinity, alignment: .leading) } }.frame(maxHeight: 70)
                 }.foregroundStyle(.orange)
             }
             DisclosureGroup("查看最终目录（保留所选文件夹的外层名称）", isExpanded: $showPaths) {
-                ScrollView { LazyVStack(alignment: .leading) { ForEach(job.manifest.entries) { Text($0.relativePath).font(.caption).textSelection(.enabled) } } }.frame(maxHeight: 110)
+                ScrollView { LazyVStack(alignment: .leading) { ForEach(app.draftJobs.flatMap { $0.manifest.entries }) { Text($0.relativePath).font(.caption).textSelection(.enabled) } } }.frame(maxHeight: 110)
             }
             HStack {
                 if app.snapshot.jobs.contains(where: { $0.id == job.id }) { Text("更换整个任务的目标；原目标中已拷贝的文件保留。新目标会重新复制整批内容。").font(.caption).foregroundStyle(.secondary) }
