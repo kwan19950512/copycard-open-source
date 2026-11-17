@@ -51,13 +51,20 @@ public struct CopyEngine {
                     let dest = try io.openReadback(parentFD: directory.fd, name: name)
                     defer { close(dest) }
                     let before = try fingerprint(dest)
+                    let sourceIdentity = try fingerprint(source)
+                    guard before.device != sourceIdentity.device || before.inode != sourceIdentity.inode else {
+                        throw CopyProblem.invalid("目标与来源是同一个文件（硬链接），不是独立副本；未覆盖。")
+                    }
                     let targetHash = try digest(fd: dest, entry: entry, phase: .verifying, control: control, onProgress: onProgress)
                     try validateSource(source, entry)
                     try directory.validate()
                     guard try fingerprint(dest) == before else { throw CopyProblem.invalid("目标文件在校验中改变") }
                     try validateNamedFile(parent: directory.fd, name: name, expected: before)
                     if sourceHash == targetHash && before.size == entry.size {
-                        return FileCopyResult(entryID: entry.id, status: .existingVerified, digest: sourceHash)
+                        let warning: String?
+                        do { try FileTimestamps.verify(source: source, target: dest); warning = nil }
+                        catch { warning = "内容一致，但创建或修改时间不同或无法核实；已有文件时间未修改。" }
+                        return FileCopyResult(entryID: entry.id, status: .existingVerified, digest: sourceHash, message: warning)
                     }
                     return FileCopyResult(entryID: entry.id, status: .conflict, message: "同名文件内容不同，未覆盖")
                 } catch let interruption as Interrupted { throw interruption }
@@ -126,6 +133,11 @@ public struct CopyEngine {
             }
             guard copied == entry.size else { throw CopyProblem.invalid("来源大小在复制中改变") }
             try validateSource(source, entry)
+            do { try io.preserveTimestamps(source: source, target: out) }
+            catch {
+                if (error as? POSIXError)?.code == .ENOSPC { throw error }
+                throw CopyProblem.invalid("无法保留文件创建时间/修改时间：\(error.localizedDescription)。未标记完成，临时文件保留。")
+            }
             try io.synchronize(out)
             guard close(out) == 0 else { outputOpen = false; throw posixFailure() }
             outputOpen = false
@@ -137,12 +149,22 @@ public struct CopyEngine {
             guard hasher.finalize() == targetHash, before.size == entry.size,
                   try fingerprint(readback) == before else { throw CopyProblem.invalid("目标读回校验失败，保留临时文件") }
             try validateNamedFile(parent: directory.fd, name: tempName, expected: before)
+            do { try FileTimestamps.verify(source: source, target: readback) }
+            catch { throw CopyProblem.invalid("创建时间/修改时间复核失败，未发布最终文件：\(error.localizedDescription)") }
             try validateSource(source, entry); try directory.validate(); try checkControl(control)
             try io.publish(parentFD: directory.fd, temporaryName: tempName, finalName: name)
             temporary = nil
             try directory.validate()
-            try validateNamedFile(parent: directory.fd, name: name, expected: before)
-            guard try fingerprint(readback) == before else { throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过") }
+            try validateSource(source, entry)
+            let published = try fingerprint(readback)
+            guard published.size == before.size, published.device == before.device, published.inode == before.inode,
+                  published.modifiedSeconds == before.modifiedSeconds, published.modifiedNanos == before.modifiedNanos else {
+                throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过")
+            }
+            try validateNamedFile(parent: directory.fd, name: name, expected: published)
+            guard try fingerprint(readback) == published else { throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过") }
+            do { try FileTimestamps.verify(source: source, target: readback) }
+            catch { throw CopyProblem.invalid("发布后的创建时间/修改时间发生变化，不能标记完成：\(error.localizedDescription)") }
             return FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: targetHash)
         } catch let interruption as SpaceInterrupted {
             return FileCopyResult(entryID: entry.id, status: .paused, message: interruption.message, temporaryName: temporary)

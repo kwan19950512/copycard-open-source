@@ -65,7 +65,11 @@ struct DirectoryTreeRow: View {
                 }.buttonStyle(.plain)
             }.padding(.leading, CGFloat(depth) * 13)
                 .background(browser.location.standardizedFileURL == url.standardizedFileURL ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                .contextMenu { Button("在新窗口打开") { app.openWindow(location: url) } }
+                .contextMenu {
+                    Button("粘贴到此文件夹") { app.paste(into: url) }.disabled(app.hasDraftActivity)
+                    Button("在访达打开") { NSWorkspace.shared.open(url) }
+                    Button("在新窗口打开") { app.openWindow(location: url) }
+                }
             if tree.expanded.contains(url) {
                 if tree.loading.contains(url) { ProgressView().controlSize(.mini).padding(.leading, CGFloat(depth + 1) * 13 + 20) }
                 if let error = tree.errors[url] { Text(error).font(.caption2).foregroundStyle(.secondary).padding(.leading, 20).help(error) }

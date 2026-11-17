@@ -10,6 +10,10 @@ private final class ObservedIO: FileIO {
     var onWrite: (() throws -> Void)?
     var onReadback: ((Int32, String) throws -> Void)?
     var onPublish: ((Int32, String) throws -> Void)?
+    var onTimestamps: (() throws -> Void)?
+    func preserveTimestamps(source: Int32, target: Int32) throws {
+        try onTimestamps?(); try real.preserveTimestamps(source: source, target: target)
+    }
     func read(_ fd: Int32, count: Int) throws -> Data {
         let data = try real.read(fd, count: count)
         if fd == readbackFD { readbackBytes += data.count }
@@ -30,6 +34,32 @@ private final class ObservedIO: FileIO {
 }
 
 final class CopyEngineTests: XCTestCase {
+    func testHardlinkedDestinationIsNotIndependentCopy() async throws {
+        let fs = try TestFiles(); let source = try fs.file("source/a.mp4")
+        let target = try fs.directory("target")
+        try FileManager.default.linkItem(at: source, to: target.appendingPathComponent("a.mp4"))
+        let entry = try ManifestBuilder().build([SourceSelection(root: source)]).entries[0]
+        let result = await CopyEngine().copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .conflict)
+        XCTAssertTrue(result.message?.contains("硬链接") == true)
+        XCTAssertEqual(try Data(contentsOf: source), Data("abc".utf8))
+    }
+    func testSourceRewrittenWithRestoredModificationTimeCannotSucceed() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs, data: Data("AAAA".utf8)); let io = ObservedIO()
+        io.onTimestamps = {
+            let fd = open(entry.sourceURL.path, O_RDWR); guard fd >= 0 else { throw POSIXError(.EIO) }
+            defer { close(fd) }
+            var info = stat(); guard fstat(fd, &info) == 0 else { throw POSIXError(.EIO) }
+            let bytes = Array("ZZZZ".utf8)
+            guard bytes.withUnsafeBytes({ pwrite(fd, $0.baseAddress, bytes.count, 0) }) == 4 else { throw POSIXError(.EIO) }
+            var attrs = attrlist(); attrs.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT); attrs.commonattr = UInt32(ATTR_CMN_MODTIME)
+            var time = info.st_mtimespec
+            guard fsetattrlist(fd, &attrs, &time, MemoryLayout<timespec>.size, 0) == 0 else { throw POSIXError(.EIO) }
+        }
+        let result = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertFalse(result.status.verified)
+        XCTAssertTrue(result.message?.contains("来源") == true)
+    }
     private func prepare(_ fs: TestFiles, data: Data = Data("abc".utf8)) throws -> (ManifestEntry, URL) {
         let source = try fs.file("source/a.mp4", data)
         return (try ManifestBuilder().build([SourceSelection(root: source)]).entries[0], try fs.directory("target"))
@@ -52,6 +82,36 @@ final class CopyEngineTests: XCTestCase {
         let r = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
         XCTAssertEqual(r.status, .failed)
         XCTAssertNotNil(r.temporaryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
+    }
+    func testTimestampFailureIsExplicitAndNeverPublishes() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
+        io.onTimestamps = { throw POSIXError(.ENOTSUP) }
+        let result = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertTrue(result.message?.contains("创建时间/修改时间") == true)
+        XCTAssertNotNil(result.temporaryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent(result.temporaryName!).path))
+    }
+    func testCreationTimeChangedDuringReadbackNeverPublishesDespiteEqualHash() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
+        io.onReadback = { _, name in
+            try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 1_500_000_000)], ofItemAtPath: target.appendingPathComponent(name).path)
+        }
+        let result = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertTrue(result.message?.contains("时间") == true)
+        XCTAssertNotNil(result.temporaryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
+    }
+    func testDiskFullWhenSavingTimestampsStillPausesAndRetainsPartial() async throws {
+        let fs = try TestFiles(); let (entry, target) = try prepare(fs); let io = ObservedIO()
+        io.onTimestamps = { throw POSIXError(.ENOSPC) }
+        let result = await CopyEngine(io: io).copy(entry: entry, destination: target, algorithm: .xxh64)
+        XCTAssertEqual(result.status, .paused)
+        XCTAssertNotNil(result.temporaryName)
+        XCTAssertTrue(result.message?.contains("空间") == true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.mp4").path))
     }
     func testExistingEqualIsReadAndNotWritten() async throws {

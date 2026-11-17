@@ -13,6 +13,8 @@ public struct FileFingerprint: Codable, Equatable, Sendable {
     public var inode: UInt64
     public var modifiedSeconds: Int64
     public var modifiedNanos: Int64
+    public var changedSeconds: Int64? = nil
+    public var changedNanos: Int64? = nil
 }
 public struct ManifestEntry: Codable, Identifiable, Sendable {
     public var id: UUID
@@ -43,12 +45,24 @@ public struct ManifestBuilder {
         guard !selections.isEmpty else { throw CopyProblem.invalid("请选择来源文件") }
         let sorted = selections.sorted { $0.root.standardizedFileURL.pathComponents.count < $1.root.standardizedFileURL.pathComponents.count }
         var roots: [SourceSelection] = []
+        var rootPaths = Set<String>()
         for item in sorted {
-            if roots.contains(where: { PathSafety.contains($0.root, item.root) }) { continue }
+            var ancestor = item.root.standardizedFileURL
+            let canonical = ancestor.path
+            var covered = false
+            while true {
+                if rootPaths.contains(ancestor.path) { covered = true; break }
+                if ancestor.path == "/" || ancestor.path.isEmpty { break }
+                let parent = ancestor.deletingLastPathComponent()
+                if parent.path == ancestor.path { break }; ancestor = parent
+            }
+            if covered { continue }
+            rootPaths.insert(canonical)
             roots.append(item)
         }
         var entries: [ManifestEntry] = []
         var volumeMap: [String: VolumeInfo] = [:]
+        var deviceVolumes: [UInt64: VolumeInfo] = [:]
         func walk(_ url: URL, _ relative: String) throws {
             let (kind, fingerprint) = try FileFingerprint.read(url)
             let alias = (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true
@@ -67,9 +81,10 @@ public struct ManifestBuilder {
             }
         }
         for selection in roots {
-            let volume = try VolumeInspector().inspect(selection.root)
+            let (kind, fingerprint) = try FileFingerprint.read(selection.root)
+            let volume = try (kind != .unsupported ? deviceVolumes[fingerprint.device] : nil) ?? VolumeInspector().inspect(selection.root)
+            if kind != .unsupported { deviceVolumes[fingerprint.device] = volume }
             volumeMap[volume.id] = volume
-            let (kind, _) = try FileFingerprint.read(selection.root)
             let name = selection.includeRoot || kind != .directory ? selection.root.lastPathComponent : ""
             try walk(selection.root, name)
         }
@@ -88,7 +103,8 @@ extension FileFingerprint {
     static func from(_ value: stat) -> FileFingerprint {
         FileFingerprint(size: value.st_size, device: UInt64(UInt32(bitPattern: value.st_dev)),
                         inode: value.st_ino, modifiedSeconds: Int64(value.st_mtimespec.tv_sec),
-                        modifiedNanos: Int64(value.st_mtimespec.tv_nsec))
+                        modifiedNanos: Int64(value.st_mtimespec.tv_nsec), changedSeconds: Int64(value.st_ctimespec.tv_sec),
+                        changedNanos: Int64(value.st_ctimespec.tv_nsec))
     }
     public static func read(_ url: URL) throws -> (EntryKind, FileFingerprint) {
         var value = stat()

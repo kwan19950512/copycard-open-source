@@ -27,9 +27,7 @@ public struct CopyProgress: Sendable {
     public var verifiedFiles: Int = 0
     public var totalFiles: Int = 0
     public var workBytesPerSecond: Double = 0
-    public var estimatedSecondsRemaining: Double? {
-        workBytesPerSecond > 0 ? max(0, jobWorkTotal - jobWorkCompleted) / workBytesPerSecond : nil
-    }
+    public var estimatedSecondsRemaining: Double? = nil
     public func inJob(completedBytes: Int64, totalBytes: Int64, verifiedFiles: Int, totalFiles: Int) -> CopyProgress {
         var result = self
         result.jobWorkTotal = Double(totalBytes) * 2

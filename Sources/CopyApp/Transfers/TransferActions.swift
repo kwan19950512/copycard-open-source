@@ -5,13 +5,17 @@ struct TransferActions {
     func prepareBatch(sources: [URL], destination: URL, algorithm: HashAlgorithm = .xxh64) async throws -> [TransferJob] {
         let combined = try await prepare(sources: sources, destination: destination, algorithm: algorithm)
         return try await Task.detached {
-            try Self.partition(combined, inspect: VolumeInspector().inspect)
+            try Self.partition(combined, cacheDevices: true, inspect: VolumeInspector().inspect)
         }.value
     }
-    static func partition(_ combined: TransferJob, inspect: (URL) throws -> VolumeInfo) throws -> [TransferJob] {
+    static func partition(_ combined: TransferJob, cacheDevices: Bool = false, inspect: (URL) throws -> VolumeInfo) throws -> [TransferJob] {
         var groups: [String: [SourceSelection]] = [:]; var order: [String] = []
+        var deviceVolumes: [UInt64: VolumeInfo] = [:]
         for source in combined.manifest.selections {
-            let volume = try inspect(source.root)
+            let (kind, fingerprint) = try FileFingerprint.read(source.root)
+            let cached = cacheDevices && kind != .unsupported ? deviceVolumes[fingerprint.device] : nil
+            let volume = try cached ?? inspect(source.root)
+            if cacheDevices && kind != .unsupported { deviceVolumes[fingerprint.device] = volume }
             if groups[volume.id] == nil { order.append(volume.id) }
             groups[volume.id, default: []].append(source)
         }

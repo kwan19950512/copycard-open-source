@@ -7,6 +7,17 @@ import CopyCore
     private var fixtureWindow: NSWindow?
     #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // An independently named QA bundle must never fall back to the real task store.
+        if Bundle.main.bundleIdentifier != "local.copycard.app" {
+            let environment = ProcessInfo.processInfo.environment
+            guard let storage = environment["COPYCARD_UI_STORAGE"], !storage.isEmpty,
+                  let location = environment["COPYCARD_UI_LOCATION"], !location.isEmpty else {
+                NSLog("验收版缺少隔离任务目录或浏览目录，已拒绝启动。")
+                exit(EXIT_FAILURE)
+            }
+        }
+        #endif
         NSApp.setActivationPolicy(.regular)
         if Bundle.main.bundleIdentifier == "local.copycard.app" { AppModel.shared.notifications.install() }
         var startLocation: URL?
@@ -15,6 +26,16 @@ import CopyCore
         #endif
         AppModel.shared.openWindow(location: startLocation); AppModel.shared.installKeyboardCommands(); NSApp.activate(ignoringOtherApps: true)
         #if DEBUG
+        // Explicit isolated UI fixture; this invokes the same reveal path without simulating a Finder drop.
+        if Bundle.main.bundleIdentifier != "local.copycard.app",
+           let path = ProcessInfo.processInfo.environment["COPYCARD_UI_REVEAL_FIXTURE"] {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let browser = AppModel.shared.registry.workspaces.first?.left else { return }
+                do { try browser.revealDroppedFolders([URL(fileURLWithPath: path)]) }
+                catch { AppModel.shared.error = error.localizedDescription }
+            }
+        }
         // Developer-only, opt-in visual fixture. No API request or credential access.
         if let path = ProcessInfo.processInfo.environment["COPYCARD_AI_UI_FIXTURE"],
            let manifest = try? ManifestBuilder().build([SourceSelection(root: URL(fileURLWithPath: path))]),

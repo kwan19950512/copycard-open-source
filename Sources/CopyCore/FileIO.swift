@@ -5,8 +5,14 @@ public protocol FileIO {
     func read(_ fd: Int32, count: Int) throws -> Data
     func write(_ fd: Int32, data: Data) throws
     func synchronize(_ fd: Int32) throws
+    func preserveTimestamps(source: Int32, target: Int32) throws
     func openReadback(parentFD: Int32, name: String) throws -> Int32
     func publish(parentFD: Int32, temporaryName: String, finalName: String) throws
+}
+public extension FileIO {
+    func preserveTimestamps(source: Int32, target: Int32) throws {
+        try FileTimestamps.preserve(source: source, target: target)
+    }
 }
 public struct SystemFileIO: FileIO {
     public init() {}

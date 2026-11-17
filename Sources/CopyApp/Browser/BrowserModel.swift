@@ -41,25 +41,32 @@ struct BrowserItem: Identifiable, Hashable {
     @Published var ascending = true { didSet { resort() } }
     @Published var iconSize: Double = 64
     @Published var selectionBytes: Int64?
+    @Published var selectionStatisticsFailed = false
     @Published var selectionCount: Int = 0
     @Published var freeBytes: Int64?
     @Published var error: String?
+    @Published var revealError: String?
     @Published var columnPaths: [URL]
     private var statisticsToken = UUID()
     private var navigationToken = UUID()
+    private(set) var interactionRevision = UUID()
     private var folderSizeTask: Task<Void, Never>?
-    private var revealAfterRefresh: URL?
+    private var revealAfterRefresh: [URL]?
     @Published var revealedURL: URL?
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
-    init(location: URL) { self.location = location; columnPaths = [location] }
+    private let directoryReader: @Sendable (URL) throws -> [BrowserItem]
+    init(location: URL, directoryReader: @escaping @Sendable (URL) throws -> [BrowserItem] = { try BrowserModel.readDirectory($0) }) {
+        self.location = location; columnPaths = [location]; self.directoryReader = directoryReader
+    }
     func navigate(_ url: URL) {
         backStack.append(location); forwardStack.removeAll()
         setLocation(url, resetColumns: true)
     }
     private func setLocation(_ url: URL, resetColumns: Bool) {
+        interactionRevision = UUID()
         folderSizeTask?.cancel(); revealAfterRefresh = nil; revealedURL = nil
-        location = url; selected = []; selectionBytes = 0; selectionCount = 0
+        location = url; items = []; selected = []; selectionBytes = 0; selectionCount = 0; selectionStatisticsFailed = false
         statisticsToken = UUID()
         if resetColumns { columnPaths = [url] }
         refresh()
@@ -73,21 +80,46 @@ struct BrowserItem: Identifiable, Hashable {
         backStack.append(location); setLocation(url, resetColumns: true)
     }
     func openColumnFolder(_ url: URL, index: Int) {
+        if url.standardizedFileURL != location.standardizedFileURL { backStack.append(location); forwardStack.removeAll() }
         columnPaths = Array(columnPaths.prefix(index + 1)) + [url]
         setLocation(url, resetColumns: false)
+    }
+    func columnSelectionChanged(_ urls: Set<URL>, column: URL, index: Int, items: [BrowserItem]) {
+        // A view reflecting the model's selection is not a new user action.
+        guard urls != selected else { return }
+        if urls.isEmpty && !selected.isEmpty && !selected.contains(where: { Self.isDirectChild($0, of: column) }) { return }
+        select(urls)
+        if urls.count == 1, let item = urls.first, items.first(where: { $0.url == item })?.isDirectory == true {
+            openColumnFolder(item, index: index)
+            select(urls)
+        }
+    }
+    nonisolated static func isDirectChild(_ item: URL, of directory: URL) -> Bool {
+        let parent = item.deletingLastPathComponent().standardizedFileURL
+        let directory = directory.standardizedFileURL
+        return parent == directory || parent.resolvingSymlinksInPath() == directory.resolvingSymlinksInPath()
     }
     func refresh() {
         let url = location; let token = UUID(); navigationToken = token; error = nil
         Task {
             do {
-                let result = try await Task.detached { try Self.readDirectory(url) }.value
+                let reader = directoryReader
+                let result = try await Task.detached { try reader(url) }.value
                 guard navigationToken == token else { return }
                 items = result
                 resort(); measureFolderSizesIfNeeded()
-                if let reveal = revealAfterRefresh {
+                if let reveals = revealAfterRefresh {
                     revealAfterRefresh = nil
-                    if let item = items.first(where: { $0.url.standardizedFileURL == reveal.standardizedFileURL }) {
-                        select([item.url]); revealedURL = item.url
+                    var visibleByPath: [URL: URL] = [:]
+                    for item in items {
+                        let key = item.url.resolvingSymlinksInPath().standardizedFileURL
+                        if visibleByPath[key] == nil { visibleByPath[key] = item.url }
+                    }
+                    let matches = reveals.compactMap { visibleByPath[$0.resolvingSymlinksInPath().standardizedFileURL] }
+                    if matches.count == reveals.count {
+                        select(Set(matches), userInitiated: false); revealedURL = matches.first
+                    } else {
+                        revealError = "已打开所在文件夹，但未能选中全部拖入项目；部分项目可能隐藏或已不存在。未选中任何项目，请在访达检查。"
                     }
                 }
                 let volume = try await Task.detached { try VolumeInspector().inspect(url) }.value
@@ -107,13 +139,36 @@ struct BrowserItem: Identifiable, Hashable {
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
     }
-    func revealDroppedFolders(_ urls: [URL]) throws {
-        guard urls.count == 1, let folder = urls.first, folder.isFileURL,
-              try FileFingerprint.read(folder).0 == .directory, folder.path != "/" else {
-            throw CopyProblem.invalid("请一次拖入一个普通文件夹；拖入只定位，不创建拷贝任务。")
+    func revealDroppedFolders(_ urls: [URL], isVolumeRoot: (URL) -> Bool = { url in
+        guard let root = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else { return false }
+        return root.standardizedFileURL.path == url.standardizedFileURL.path
+    }) throws {
+        guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else {
+            throw CopyProblem.invalid("无法识别拖入项目；未创建拷贝任务。")
         }
-        navigate(folder.deletingLastPathComponent())
-        revealAfterRefresh = folder
+        let originals = urls.map(\.standardizedFileURL)
+        guard try originals.allSatisfy({ url in
+            guard url.path != "/" else { return false }
+            return [.file, .directory].contains(try FileFingerprint.read(url).0)
+        }) else {
+            throw CopyProblem.invalid("存在无法定位的项目；未定位任何项目，也未创建拷贝任务。")
+        }
+        let unique = Array(Set(originals.map { $0.resolvingSymlinksInPath().standardizedFileURL }))
+        if unique.count == 1, let folder = originals.first, isVolumeRoot(folder) {
+            navigate(folder)
+            return
+        }
+        guard !originals.contains(where: isVolumeRoot), let parent = unique.first?.deletingLastPathComponent(), unique.allSatisfy({ $0.deletingLastPathComponent() == parent }) else {
+            throw CopyProblem.invalid("拖入项目不在同一个文件夹，或包含磁盘根目录；请分别拖入，未创建拷贝任务。")
+        }
+        navigate(parent)
+        revealAfterRefresh = unique.sorted { $0.path < $1.path }
+    }
+    func cancelPendingReveal() { revealAfterRefresh = nil }
+    func beginNewDrop() {
+        cancelPendingReveal()
+        revealedURL = nil
+        select([])
     }
     func resort() { items = Self.sorted(items, by: sortKey, ascending: ascending) }
     nonisolated static func sorted(_ values: [BrowserItem], by key: BrowserSortKey, ascending: Bool) -> [BrowserItem] {
@@ -172,8 +227,9 @@ struct BrowserItem: Identifiable, Hashable {
         }
         if let failure { throw failure }; return total
     }
-    @discardableResult func select(_ urls: Set<URL>) -> UUID {
-        selected = urls; selectionBytes = urls.isEmpty ? 0 : nil; selectionCount = urls.count
+    @discardableResult func select(_ urls: Set<URL>, userInitiated: Bool = true) -> UUID {
+        if userInitiated { interactionRevision = UUID(); cancelPendingReveal(); revealedURL = nil }
+        selected = urls; selectionBytes = urls.isEmpty ? 0 : nil; selectionCount = urls.count; selectionStatisticsFailed = false
         let token = UUID(); statisticsToken = token
         if !urls.isEmpty {
             Task {
@@ -182,15 +238,16 @@ struct BrowserItem: Identifiable, Hashable {
                         try ManifestBuilder().build(urls.map { SourceSelection(root: $0) })
                     }.value
                     applyStatistics(token: token, count: urls.count, bytes: result.totalBytes)
-                } catch { if statisticsToken == token { self.error = error.localizedDescription } }
+                } catch { if statisticsToken == token { self.selectionBytes = nil; self.selectionStatisticsFailed = true } }
             }
         }
         return token
     }
     func previewSelection(_ urls: Set<URL>) {
+        interactionRevision = UUID(); cancelPendingReveal(); revealedURL = nil
         guard urls != selected else { return }
         statisticsToken = UUID()
-        selected = urls; selectionCount = urls.count; selectionBytes = urls.isEmpty ? 0 : nil
+        selected = urls; selectionCount = urls.count; selectionBytes = urls.isEmpty ? 0 : nil; selectionStatisticsFailed = false
     }
     func applyStatistics(token: UUID, count: Int, bytes: Int64) {
         guard token == statisticsToken else { return }; selectionCount = count; selectionBytes = bytes

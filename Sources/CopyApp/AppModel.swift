@@ -19,8 +19,13 @@ import CopyCore
     @Published var draftChecks: [URL: PreflightResult] = [:]
     @Published var draftPreflight: PreflightResult?
     @Published var preparing = false
+    @Published var preparationLabel = "正在准备拷贝预览，尚未写入文件…"
     @Published var acceptingDraft = false
-    @Published var copiedSources: [URL] = []
+    @Published var copiedBatches: [CopyShelfBatch] = []
+    @Published var selectedCopyBatchID: UUID?
+    var draftCopyBatchID: UUID?
+    var copiedSources: [URL] { copiedBatches.flatMap(\.sources) }
+    var pendingCopyPaths: Set<String> { Set(copiedSources.map { $0.standardizedFileURL.path }) }
     @Published var copiedBytes: Int64? = 0
     @Published var copiedStatisticsFailed = false
     @Published var shelfExpanded = false
@@ -73,15 +78,27 @@ import CopyCore
     func installKeyboardCommands() {
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.modifierFlags.contains(.command),
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            guard let self, modifiers == [.command],
                   !(NSApp.keyWindow?.firstResponder is NSTextView),
                   let pair = self.controllers.first(where: { $0.value.window == NSApp.keyWindow }),
                   let workspace = self.registry.workspaces.first(where: { $0.id == pair.key }) else { return event }
             let browser = workspace.activeBrowser
+            if event.keyCode == 126 { browser.navigate(browser.location.deletingLastPathComponent()); return nil }
+            if event.keyCode == 125, browser.selected.count == 1, let url = browser.selected.first,
+               let item = browser.items.first(where: { $0.url == url }) {
+                if item.isDirectory { browser.navigate(url) } else { NSWorkspace.shared.open(url) }
+                return nil
+            }
             switch event.charactersIgnoringModifiers {
             case "c": self.copySelection(browser); return nil
             case "v": self.paste(into: browser.location); return nil
             case "a": browser.select(Set(browser.items.map(\.url))); return nil
+            case "1": browser.mode = .icons; return nil
+            case "2": browser.mode = .list; return nil
+            case "3": browser.mode = .columns; return nil
+            case "[": browser.back(); return nil
+            case "]": browser.forward(); return nil
             default: return event
             }
         }

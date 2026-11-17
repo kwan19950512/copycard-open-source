@@ -61,7 +61,7 @@ struct AIReviewView: View {
                     Button("确认分组，加入待开始队列") {
                         let jobs = model.readyJobs
                         app.perform { queue in
-                            try await queue.enqueueBatch(jobs)
+                            try await queue.enqueueValidatedBatch(jobs)
                             await MainActor.run { app.queueExpanded = true; dismiss() }
                         }
                     }.disabled(model.readyJobs.isEmpty || model.sending)

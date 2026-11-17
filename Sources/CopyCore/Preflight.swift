@@ -30,7 +30,7 @@ public struct Preflight {
     }
     public static func reservedBytes(jobs: [TransferJob], volumeID: String, excluding: UUID? = nil) throws -> Int64 {
         var total: Int64 = 0
-        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID && [.queued,.running].contains(job.state) {
+        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID && [.pending,.queued,.running,.paused,.needsAttention].contains(job.state) {
             _ = try PathSafety.directoryWithoutLinks(job.destination)
             for entry in job.manifest.entries where entry.kind == .file {
                 let path = job.destination.appendingPathComponent(entry.relativePath).standardizedFileURL

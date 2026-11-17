@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct BrowserSortMenu: View {
     @ObservedObject var browser: BrowserModel
@@ -13,16 +14,18 @@ struct BrowserSortMenu: View {
 
 struct FileListBrowser: View {
     @ObservedObject var browser: BrowserModel
-    let app: AppModel
+    @ObservedObject var app: AppModel
     var onNewFolder: () -> Void = {}
     @State private var sortOrder = [KeyPathComparator(\BrowserItem.name)]
     var body: some View {
+        let pendingPaths = app.pendingCopyPaths
         ScrollViewReader { proxy in
             Table(browser.items, selection: Binding(get: { browser.selected }, set: { browser.select($0) }), sortOrder: $sortOrder) {
                 TableColumn("名称", value: \.name) { item in
                     HStack(spacing: 8) {
                         Image(nsImage: SystemFileIcon.image(for: item)).resizable().scaledToFit().frame(width: 22, height: 22)
                         Text(item.name).lineLimit(1)
+                        if pendingPaths.contains(item.url.standardizedFileURL.path) { PendingCopyBadge() }
                     }
                 }.width(min: 140, ideal: 200)
                 TableColumn("大小", value: \.sortSize) { item in Text(item.sizeFailed ? "无法统计" : bytesLabel(item.measuredBytes)).foregroundStyle(.secondary) }.width(min: 70, ideal: 80)
@@ -30,12 +33,20 @@ struct FileListBrowser: View {
                 TableColumn("修改日期", value: \.sortModified) { item in Text(item.modified.map(AppTime.minute) ?? "—").foregroundStyle(.secondary) }.width(min: 110, ideal: 125)
                 TableColumn("添加日期", value: \.sortAdded) { item in Text(item.added.map(AppTime.minute) ?? "—").foregroundStyle(.secondary) }.width(min: 110, ideal: 125)
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.035, green: 0.055, blue: 0.09))
             .contextMenu(forSelectionType: URL.self) { urls in
-                if urls.isEmpty { Button("新建文件夹") { onNewFolder() } }
+                if urls.isEmpty {
+                    Button("新建文件夹") { onNewFolder() }
+                    Button("粘贴到这里") { app.paste(into: browser.location) }.disabled(app.hasDraftActivity)
+                    Button("在访达打开当前文件夹") { NSWorkspace.shared.open(browser.location) }
+                }
                 else {
                     if urls.count == 1, let url = urls.first, browser.items.first(where: { $0.url == url })?.isDirectory == true {
                         Button("在新窗口打开") { app.openWindow(location: url) }
+                        Button("粘贴到此文件夹") { app.paste(into: url) }.disabled(app.hasDraftActivity)
                     }
+                    if urls.count == 1, let url = urls.first { Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
                     Button("复制所选") { browser.select(urls); app.copySelection(browser) }
                 }
             } primaryAction: { urls in

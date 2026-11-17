@@ -1,9 +1,25 @@
 import Foundation
 import Darwin
 
+final class JobStoreLock {
+    private var fd: Int32
+    init(directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        fd = open(directory.appendingPathComponent("session.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw posixFailure() }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd); fd = -1
+            throw CopyProblem.invalid("任务记录正在被另一个拷卡实例使用，请先关闭另一个实例。")
+        }
+    }
+    func release() { if fd >= 0 { _ = flock(fd, LOCK_UN); close(fd); fd = -1 } }
+    deinit { release() }
+}
+
 public struct JobStore {
     public let directory: URL
     public init(directory: URL) { self.directory = directory }
+    func acquireLock() throws -> JobStoreLock { try JobStoreLock(directory: directory) }
     /// Separate session marker: old jobs.json schemas and records remain compatible.
     public func beginSession() throws -> Bool {
         let marker = directory.appendingPathComponent("session-state")

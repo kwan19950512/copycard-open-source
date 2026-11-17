@@ -2,6 +2,14 @@ import XCTest
 @testable import CopyCore
 
 final class ManifestTests: XCTestCase {
+    func testSelectedLinkIsReportedAlongsideItsTargetFolder() throws {
+        let fs = try TestFiles(); let file = try fs.file("card/video.txt")
+        let link = fs.root.appendingPathComponent("shortcut")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let manifest = try ManifestBuilder().build([SourceSelection(root: file.deletingLastPathComponent()), SourceSelection(root: link)])
+        XCTAssertEqual(manifest.fileCount, 1)
+        XCTAssertEqual(manifest.entries.first(where: { $0.sourceURL == link })?.kind, .unsupported)
+    }
     func testNestedSelectionPreservesStructure() throws {
         let fs = try TestFiles()
         let file = try fs.file("卡 1/目录/片段.mp4")

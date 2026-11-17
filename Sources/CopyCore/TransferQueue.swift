@@ -3,6 +3,8 @@ import Foundation
 public actor TransferQueue {
     private var jobs: [TransferJob]
     private let store: JobStore
+    private let storeLock: JobStoreLock
+    private var closed = false
     private let inspect: (URL) throws -> VolumeInfo
     private var progress: [UUID: CopyProgress] = [:]
     private var controls: [UUID: TransferControl] = [:]
@@ -12,7 +14,7 @@ public actor TransferQueue {
     private var maximumConcurrent = 2
     private var allowSharedDevice = false
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
-        self.store = store; self.inspect = inspect; jobs = try store.load()
+        self.store = store; self.inspect = inspect; self.storeLock = try store.acquireLock(); jobs = try store.load()
         if try store.beginSession() {
             for i in jobs.indices where jobs[i].state == .completed || ([.paused, .needsAttention].contains(jobs[i].state) && !jobs[i].results.isEmpty) {
                 if jobs[i].state == .completed { jobs[i].state = .needsAttention }
@@ -34,6 +36,7 @@ public actor TransferQueue {
     private func unsubscribe(_ id: UUID) { subscribers.removeValue(forKey: id) }
     private func emit() { let value = snapshot(); for s in subscribers.values { s.yield(value) } }
     private func persist() throws {
+        guard !closed else { throw CopyProblem.invalid("任务库会话已关闭，请重新打开 App。") }
         do { try store.save(jobs); persistenceError = nil }
         catch {
             persistenceError = "无法保存任务进度：\(error.localizedDescription)"
@@ -63,6 +66,27 @@ public actor TransferQueue {
         jobs.append(contentsOf: pending)
         do { try persist() } catch { jobs = previous; emit(); throw error }
     }
+    public func enqueueValidatedBatch(_ batch: [TransferJob]) throws {
+        try validateAdmission(batch, excluding: [])
+        try enqueueBatch(batch)
+    }
+    private func validateAdmission(_ batch: [TransferJob], excluding: Set<UUID>) throws {
+        let existing = jobs.filter { !excluding.contains($0.id) }
+        for (destination, group) in Dictionary(grouping: batch, by: \.destination) {
+            let job = group[0]
+            let volume = try inspect(job.destination)
+            guard group.allSatisfy({ $0.destinationVolume.id == volume.id }) else { throw CopyProblem.invalid("目标设备已变化，请重新检查目标") }
+            let peers = batch.filter { $0.destination != destination && $0.destinationVolume.id == volume.id }
+            var reserved = try Preflight.reservedBytes(jobs: existing, volumeID: volume.id)
+            for peer in peers {
+                let (sum, overflow) = reserved.addingReportingOverflow(try Preflight.remainingWriteBytes(manifest: peer.manifest, destination: peer.destination))
+                guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; reserved = sum
+            }
+            let manifest = CopyManifest(selections: group.flatMap { $0.manifest.selections }, entries: group.flatMap { $0.manifest.entries }, volumes: group.flatMap { $0.manifest.volumes })
+            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved)
+            guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
+        }
+    }
     public func start(ids: [UUID]) throws {
         guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
         let batch = UUID()
@@ -82,9 +106,63 @@ public actor TransferQueue {
         try persist()
     }
     public func retry(id: UUID) throws { try start(ids: [id]) }
+    public func applyRescan(id: UUID, plan: RescanPlan) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil,
+              [.needsAttention, .paused, .cancelled].contains(jobs[i].state), jobs[i].manifest.entries.map(\.id) == plan.originalIDs,
+              jobs[i].destination.standardizedFileURL == plan.originalDestination else {
+            throw CopyProblem.invalid("任务已变化，请重新扫描")
+        }
+        let previous = jobs[i]
+        guard Set(previous.manifest.volumes.map(\.id)) == Set(plan.manifest.volumes.map(\.id)),
+              !plan.manifest.volumes.contains(where: { $0.id.hasPrefix("unverified-") }) else { throw CopyProblem.invalid("来源磁盘身份变化，请重新选择") }
+        try previous.destinationAnchor?.validate()
+        guard previous.destinationAnchor != nil else { throw CopyProblem.invalid("任务缺少目标目录身份，请重新选择目标") }
+        var updated = previous
+        updated.manifest = plan.manifest
+        let retained = Set(plan.manifest.entries.map(\.id))
+        updated.results = previous.results.filter { retained.contains($0.key) }
+        updated.requiresReverification = true; updated.verificationStartedAt = nil
+        updated.state = .pending; updated.message = nil; updated.endedAt = nil
+        updated.reportStatus = .pending; updated.reportPaths = []; updated.reportMessage = nil
+        try validateAdmission([updated], excluding: [id])
+        jobs[i] = updated
+        do { try persist() } catch { jobs[i] = previous; emit(); throw error }
+    }
+    public func clearTask(id: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        guard runners[id] == nil, jobs[index].state != .running, jobs[index].state != .queued else {
+            throw CopyProblem.invalid("请先暂停或取消任务，再清除记录；文件不会被删除")
+        }
+        let previous = jobs
+        jobs.remove(at: index)
+        do { try persist() } catch { jobs = previous; emit(); throw error }
+    }
+    public func excludeProblem(jobID: UUID, entryID: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == jobID }), runners[jobID] == nil,
+              [.needsAttention, .paused, .cancelled].contains(jobs[i].state),
+              let entry = jobs[i].manifest.entries.first(where: { $0.id == entryID && $0.kind == .file }),
+              let result = jobs[i].results[entryID], !result.status.verified else {
+            throw CopyProblem.invalid("只能排除已停止任务中的待处理文件")
+        }
+        let previous = jobs[i]
+        var excluded = entry; excluded.unsupportedReason = "用户明确排除，未复制、未校验"
+        jobs[i].excludedEntries = (jobs[i].excludedEntries ?? []) + [excluded]
+        jobs[i].manifest.entries.removeAll { $0.id == entryID }
+        jobs[i].results.removeValue(forKey: entryID)
+        jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = nil
+        jobs[i].state = .pending; jobs[i].message = nil; jobs[i].endedAt = nil
+        jobs[i].reportStatus = .pending; jobs[i].reportPaths = []; jobs[i].reportMessage = nil
+        do { try persist() } catch { jobs[i] = previous; emit(); throw error }
+    }
     public func replacePending(_ job: TransferJob) throws {
         guard let i = jobs.firstIndex(where: { $0.id == job.id }), runners[job.id] == nil else { throw CopyProblem.invalid("请先暂停任务再修改目标") }
-        jobs[i] = job; jobs[i].state = .pending; try persist()
+        try validateAdmission([job], excluding: [job.id])
+        let previous = jobs[i]
+        jobs[i] = job; jobs[i].state = .pending
+        do { try persist() } catch { jobs[i] = previous; emit(); throw error }
     }
     public func regenerateReport(id: UUID) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state != .running else { return }
@@ -119,8 +197,11 @@ public actor TransferQueue {
         try persist()
     }
     public func closeSession() async throws {
+        guard !closed else { return }
         try await pauseAllAndWait()
         try store.endSession()
+        closed = true
+        storeLock.release()
     }
     private func pump() {
         guard persistenceError == nil else { return }
@@ -156,6 +237,7 @@ public actor TransferQueue {
             }
             let engine = CopyEngine()
             var processedBytes: Int64 = 0, verifiedFiles = 0
+            var checkpoint = ProgressCheckpoint()
             for entry in initial.manifest.entries {
                 if let interruption = control.interruption {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
@@ -175,7 +257,9 @@ public actor TransferQueue {
                     let current = try DestinationAnchor.capture(initial.destination)
                     if current.path != anchor.path { jobs[i].destinationAnchor = current }
                 }
-                try persist()
+                if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime, urgent: [.paused, .cancelled, .failed].contains(result.status)) {
+                    try persist()
+                }
                 if result.status == .paused || result.status == .cancelled {
                     try finish(id: id, state: result.status == .paused ? .paused : .cancelled, message: result.message); return
                 }
@@ -186,6 +270,21 @@ public actor TransferQueue {
             }
             guard let job = jobs.first(where: { $0.id == id }) else { return }
             let success = job.manifest.entries.allSatisfy { job.confirmedResult(for: $0.id)?.status.verified == true }
+            if success && job.excludedCount > 0 && job.manifest.fileCount == 0 {
+                try finish(id: id, state: .needsAttention, message: "没有文件通过校验；\(job.excludedCount) 项已明确排除，未复制、未校验。")
+                return
+            }
+            if success {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在复查来源是否新增、删除或变化…"; emit() }
+                let current = try await Task.detached { try ManifestBuilder().build(job.manifest.selections) }.value
+                if let interruption = control.interruption {
+                    try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
+                }
+                if SourceSnapshot.hasChanges(original: job.manifest, current: current, excluded: job.excludedEntries ?? []) {
+                    try finish(id: id, state: .needsAttention, message: "来源在拷贝期间新增、删除或更改了项目；本次不能标记全部完成，请重新扫描处理。")
+                    return
+                }
+            }
             try finish(id: id, state: success ? .completed : .needsAttention)
         } catch {
             try? finish(id: id, state: .needsAttention, message: error.localizedDescription)
@@ -200,23 +299,23 @@ public actor TransferQueue {
         if state == .completed || state == .needsAttention { try? regenerateReport(id: id) }
     }
     private var lastProgressEmission: [UUID: Date] = [:]
-    private var rateSamples: [UUID: (date: Date, work: Double, rate: Double)] = [:]
+    private var rateSamples: [UUID: TransferRateEstimator] = [:]
     private func reportProgress(id: UUID, value: CopyProgress) {
         guard runners[id] != nil else { return }
-        var measured = value
-        let now = Date()
-        if let previous = rateSamples[id] {
-            let elapsed = now.timeIntervalSince(previous.date)
-            if elapsed >= 0.25 {
-                let instantaneous = max(0, value.jobWorkCompleted - previous.work) / elapsed
-                let rate = previous.rate > 0 ? previous.rate * 0.6 + instantaneous * 0.4 : instantaneous
-                rateSamples[id] = (now, value.jobWorkCompleted, rate)
-            }
-        } else { rateSamples[id] = (now, 0, 0) }
-        measured.workBytesPerSecond = rateSamples[id]?.rate ?? 0
+        let measured = rateSamples[id, default: TransferRateEstimator()].measure(value, at: ProcessInfo.processInfo.systemUptime)
         progress[id] = measured
         if Date().timeIntervalSince(lastProgressEmission[id] ?? .distantPast) >= 0.1 {
             lastProgressEmission[id] = Date(); emit()
         }
+    }
+}
+
+struct ProgressCheckpoint {
+    private var items = 0
+    private var lastSave = ProcessInfo.processInfo.systemUptime
+    mutating func shouldSave(now: TimeInterval, urgent: Bool = false) -> Bool {
+        items += 1
+        guard urgent || items >= 32 || now - lastSave >= 2 else { return false }
+        items = 0; lastSave = now; return true
     }
 }

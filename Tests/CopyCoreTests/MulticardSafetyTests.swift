@@ -2,13 +2,24 @@ import XCTest
 @testable import CopyCore
 
 final class MulticardSafetyTests: XCTestCase {
-    func testOnlyScheduledTasksReserveAndIndependentPartialsAreNotUndercounted() throws {
+    func testAllConfirmedIncompleteTasksReserveAndPartialsAreNotUndercounted() throws {
         let fs = try TestFiles(); var a = try testJob(fs); var b = a; b.id = UUID()
-        XCTAssertEqual(try Preflight.reservedBytes(jobs: [a,b], volumeID: a.destinationVolume.id), 0)
+        XCTAssertEqual(try Preflight.reservedBytes(jobs: [a,b], volumeID: a.destinationVolume.id), 6)
         a.state = .queued; b.state = .running
         XCTAssertEqual(try Preflight.reservedBytes(jobs: [a,b], volumeID: a.destinationVolume.id), 6)
         a.state = .paused; b.state = .pending
-        XCTAssertEqual(try Preflight.reservedBytes(jobs: [a,b], volumeID: a.destinationVolume.id), 0)
+        XCTAssertEqual(try Preflight.reservedBytes(jobs: [a,b], volumeID: a.destinationVolume.id), 6)
+    }
+    func testAdmissionRechecksPendingReservationsWithoutLosingFirstJob() async throws {
+        let fs = try TestFiles(); let a = try testJob(fs), b = try testJob(fs, name: "b")
+        let queue = try TransferQueue(store: JobStore(directory: try fs.directory("state")), inspect: { _ in
+            VolumeInfo(id: a.destinationVolume.id, root: fs.root, immediateFree: 67_108_868)
+        })
+        try await queue.enqueueValidatedBatch([a])
+        do { try await queue.enqueueValidatedBatch([b]); XCTFail("Both tasks do not fit with the safety reserve") } catch { }
+        let snapshot = await queue.snapshot()
+        XCTAssertEqual(snapshot.jobs.map(\.id), [a.id]); XCTAssertEqual(snapshot.jobs.first?.state, .pending)
+        try await queue.closeSession()
     }
     func testNeverMoreThanTwoEvenWithLegacyLimitAndOverride() throws {
         let fs = try TestFiles()

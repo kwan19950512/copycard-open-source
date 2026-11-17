@@ -19,6 +19,17 @@ final class ResumeTests: XCTestCase {
         let s = await q.snapshot(); XCTAssertEqual(s.jobs.first?.state, .pending)
         XCTAssertFalse(FileManager.default.fileExists(atPath: job.destination.appendingPathComponent("a").path))
     }
+    func testClearTaskOnlyRemovesRecordAndPersists() async throws {
+        let fs = try TestFiles(), job = try testJob(fs), q = try queue(fs)
+        let copied = try fs.file("target/a/keep.mp4")
+        try await q.enqueue(job); try await q.clearTask(id: job.id)
+        let snapshot = await q.snapshot(); XCTAssertTrue(snapshot.jobs.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copied.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: job.manifest.selections[0].root.path))
+        try await q.closeSession()
+        let reloaded = try queue(fs); let stored = await reloaded.snapshot(); XCTAssertTrue(stored.jobs.isEmpty)
+        try await reloaded.closeSession()
+    }
     func testInterruptedPublishRecoversByVerification() async throws {
         let fs = try TestFiles(); let job = try testJob(fs); let q = try queue(fs)
         try fs.file("target/a/a") // File published before the old process saved its checkpoint.
@@ -58,8 +69,10 @@ final class ResumeTests: XCTestCase {
     func testCancelledQueueDoesNotAutostart() async throws {
         let fs = try TestFiles(); let q = try queue(fs); let job = try testJob(fs)
         try await q.enqueue(job); try await q.cancel(id: job.id)
+        try await q.closeSession()
         let restored = try queue(fs); let s = await restored.snapshot()
         XCTAssertEqual(s.jobs.first?.state, .cancelled)
+        try await restored.closeSession()
     }
     func testUnavailableDeviceDoesNotWrite() async throws {
         let fs = try TestFiles(); let job = try testJob(fs)
