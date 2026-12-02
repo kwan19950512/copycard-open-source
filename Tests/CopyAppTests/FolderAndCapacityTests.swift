@@ -107,6 +107,8 @@ final class FolderAndCapacityTests: XCTestCase {
         let inspected = try XCTUnwrap(VolumeInspector().inspect(root).immediateFree)
         XCTAssertGreaterThan(direct, 0)
         XCTAssertEqual(Double(direct), Double(inspected), accuracy: Double(inspected) * 0.1 + 100_000_000)
+        let effective = try XCTUnwrap(VolumeInspector.effectiveCapacity(root))
+        XCTAssertGreaterThanOrEqual(effective, direct)
     }
     @MainActor func testFreeSpaceRefreshKeepsListing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("copycard-freespace-" + UUID().uuidString)

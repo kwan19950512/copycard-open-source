@@ -169,7 +169,7 @@ extension AppModel {
         guard draft != nil, !preparing, !acceptingDraft else { return }
         guard let check = draftPreflight else { recheckDraftSpace(); return }
         // Re-reading is only useful when the last result was stale: space ran out or the check itself failed.
-        let spaceBlocked = check.spaceShortfall > 0 || check.blockers.contains { $0.contains("即时可用空间不足") || $0.contains("无法确定即时可用容量") }
+        let spaceBlocked = check.spaceShortfall > 0 || check.blockers.contains { $0.contains("可用空间不足") || $0.contains("无法确定可用容量") }
         if spaceBlocked || check.blockers.contains(where: { $0.hasPrefix("空间与路径检查失败") }) {
             recheckDraftSpace()
         }

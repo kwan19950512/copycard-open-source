@@ -10,7 +10,12 @@ public struct CopyEngine {
     public static func availableSpace(_ url: URL) throws -> Int64 {
         var info = statfs()
         guard statfs(url.path, &info) == 0 else { throw posixFailure() }
-        return Int64(clamping: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+        let immediate = Int64(clamping: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+        // Finder counts reclaimable APFS space (for example local snapshots) as available; the copy
+        // guard must use the same metric or it pauses while macOS could still reclaim space.
+        let reclaimable = (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage) ?? nil
+        return max(immediate, reclaimable ?? 0)
     }
     public func copy(entry: ManifestEntry, destination: URL, algorithm: HashAlgorithm,
                      control: TransferControl = TransferControl(),

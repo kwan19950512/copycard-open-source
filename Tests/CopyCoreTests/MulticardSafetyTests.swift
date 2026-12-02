@@ -36,7 +36,7 @@ final class MulticardSafetyTests: XCTestCase {
     func testSpaceRecheckUsesFreshValuesAndReportsReservation() throws {
         let fs = try TestFiles(); let job = try testJob(fs)
         var free: Int64 = 10
-        let check = Preflight { _ in VolumeInfo(id: "target", root: fs.root, immediateFree: free, importantCapacity: 9_000_000_000) }
+        let check = Preflight { _ in VolumeInfo(id: "target", root: fs.root, immediateFree: free) }
         let first = try check.check(manifest: job.manifest, destination: job.destination)
         XCTAssertFalse(first.canStart); XCTAssertEqual(first.remainingBytes, 3)
         free = 1_000_000_000

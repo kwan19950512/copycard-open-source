@@ -21,7 +21,10 @@ public struct PreflightResult: Sendable {
     public var reservedBytes: Int64 = 0
     public var safetyReserve: Int64 = 0
     public var checkedAt: Date = Date()
-    /// Immediate free space still missing for this batch. Zero when the check is not space limited.
+    /// Finder-consistent available space: the larger of immediate free and macOS reclaimable capacity.
+    public var availableBytes: Int64?
+    public var warnings: [String] = []
+    /// Available space still missing for this batch. Zero when the check is not space limited.
     public var spaceShortfall: Int64 = 0
     /// Incomplete jobs whose confirmed reservation is part of `reservedBytes`.
     public var reservedTasks: [ReservedTask] = []
@@ -29,12 +32,14 @@ public struct PreflightResult: Sendable {
     public init(blockers: [String], conflicts: [String], requiredBytes: Int64, projectedFree: Int64?,
                 immediateFree: Int64?, importantCapacity: Int64?, remainingBytes: Int64 = 0,
                 reservedBytes: Int64 = 0, safetyReserve: Int64 = 0, checkedAt: Date = Date(),
-                spaceShortfall: Int64 = 0, reservedTasks: [ReservedTask] = []) {
+                spaceShortfall: Int64 = 0, reservedTasks: [ReservedTask] = [],
+                availableBytes: Int64? = nil, warnings: [String] = []) {
         self.blockers = blockers; self.conflicts = conflicts; self.requiredBytes = requiredBytes
         self.projectedFree = projectedFree; self.immediateFree = immediateFree
         self.importantCapacity = importantCapacity; self.remainingBytes = remainingBytes
         self.reservedBytes = reservedBytes; self.safetyReserve = safetyReserve
         self.checkedAt = checkedAt; self.spaceShortfall = spaceShortfall; self.reservedTasks = reservedTasks
+        self.availableBytes = availableBytes; self.warnings = warnings
     }
     /// A failed check stays visible instead of leaving the preview stuck on a spinner.
     public static func failure(_ message: String) -> PreflightResult {
@@ -142,22 +147,33 @@ public struct Preflight {
         let (required, overflow2) = base.addingReportingOverflow(reserve)
         if overflow1 || overflow2 { blockers.append("所需容量超出可计算范围") }
         var spaceShortfall: Int64 = 0
-        if let free = volume.immediateFree {
-            if free < required {
-                spaceShortfall = required - free
-                var message = "即时可用空间不足：还差 \(spaceShortfall) 字节（含其他任务预留和安全余量）。请释放目标盘空间后点「重新检查空间」；系统可清理容量不等于已经释放。"
+        var warnings: [String] = []
+        // Finder treats reclaimable capacity (for example purgeable APFS snapshots) as available.
+        // Match that number for admission, and warn that macOS may need to reclaim space while writing.
+        let available = [volume.immediateFree, volume.importantCapacity].compactMap { $0 }.max()
+        if let available {
+            if available < required {
+                spaceShortfall = required - available
+                var message = "可用空间不足：还差 \(bytesText(spaceShortfall))（含其他任务预留和安全余量）。即时可用 \(volume.immediateFree.map(bytesText) ?? "未知")，系统可回收后约 \(volume.importantCapacity.map(bytesText) ?? "未知")。请释放目标盘空间后点「重新检查空间」。"
                 if volume.root.path != "/" {
                     message += " 目标在外接盘时，请清空该盘自己的废纸篓。"
-                } else if volume.importantCapacity != nil {
-                    message += " 若已清倒废纸篓仍没有变化，可能是 Time Machine 本地快照或其他进程占用。"
                 }
                 blockers.append(message)
+            } else {
+                if let important = volume.importantCapacity, let immediate = volume.immediateFree, important > immediate + 64 * 1024 * 1024 {
+                    warnings.append("当前即时可用只有 \(bytesText(immediate))，Finder 显示的可用空间包含系统可回收部分（约 \(bytesText(important))）。开始后 macOS 会按需清理，如清理不及时，拷贝会自动暂停并保留进度。")
+                }
             }
-        } else { blockers.append("无法确定即时可用容量，请重新连接目标") }
+        } else { blockers.append("无法确定可用容量，请重新连接目标") }
         return PreflightResult(blockers: blockers, conflicts: conflicts, requiredBytes: required,
-                               projectedFree: overflow1 || overflow2 ? nil : volume.immediateFree.map { $0 - required },
+                               projectedFree: overflow1 || overflow2 ? nil : available.map { $0 - required },
                                immediateFree: volume.immediateFree, importantCapacity: volume.importantCapacity,
                                remainingBytes: remaining, reservedBytes: max(0, reservedBytes), safetyReserve: reserve,
-                               spaceShortfall: spaceShortfall, reservedTasks: reservedTasks)
+                               spaceShortfall: spaceShortfall, reservedTasks: reservedTasks,
+                               availableBytes: available, warnings: warnings)
     }
+}
+
+private func bytesText(_ value: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
 }

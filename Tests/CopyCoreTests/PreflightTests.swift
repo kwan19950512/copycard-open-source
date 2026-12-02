@@ -3,8 +3,9 @@ import XCTest
 
 final class PreflightTests: XCTestCase {
     private func checker(_ root: URL, free: Int64? = 1_000_000_000, readOnly: Bool = false,
-                         caseSensitive: Bool = false, maxSize: Int64? = nil) -> Preflight {
-        Preflight { _ in VolumeInfo(id: "test", root: root, immediateFree: free, importantCapacity: 9_000_000_000,
+                         caseSensitive: Bool = false, maxSize: Int64? = nil,
+                         importantCapacity: Int64? = nil) -> Preflight {
+        Preflight { _ in VolumeInfo(id: "test", root: root, immediateFree: free, importantCapacity: importantCapacity,
                                    readOnly: readOnly, caseSensitive: caseSensitive, maximumFileSize: maxSize) }
     }
     func testDestinationInsideSourceRejected() throws {
@@ -63,13 +64,13 @@ final class PreflightTests: XCTestCase {
         let blocked = try preflight.check(manifest: manifest, destination: dest)
         XCTAssertFalse(blocked.canStart)
         XCTAssertGreaterThan(blocked.spaceShortfall, 0)
-        XCTAssertTrue(blocked.blockers.contains { $0.contains("即时可用空间不足") && $0.contains("系统可清理容量不等于已经释放") })
+        XCTAssertTrue(blocked.blockers.contains { $0.contains("可用空间不足") && $0.contains("系统可回收后约") })
         // A fresh check must read the new capacity after the user frees space.
         free = 10_000_000_000
         let relaxed = try preflight.check(manifest: manifest, destination: dest)
         XCTAssertTrue(relaxed.canStart, relaxed.blockers.joined())
         XCTAssertEqual(relaxed.spaceShortfall, 0)
-        XCTAssertEqual(blocked.projectedFree, (blocked.immediateFree ?? 0) - blocked.requiredBytes)
+        XCTAssertEqual(blocked.projectedFree, (blocked.availableBytes ?? 0) - blocked.requiredBytes)
         XCTAssertGreaterThan(relaxed.immediateFree ?? 0, blocked.immediateFree ?? 0)
     }
     func testResumablePartialReducesRequiredSpace() throws {
@@ -112,6 +113,18 @@ final class PreflightTests: XCTestCase {
             job.state = state
             XCTAssertEqual(try Preflight.reservedBytes(jobs: [job], volumeID: volume.id), 0, state.rawValue)
         }
+    }
+    func testReclaimableCapacityIsUsedLikeFinder() throws {
+        let fs = try TestFiles(); let file = try fs.file("source/a", Data(repeating: 0x62, count: 1_000_000))
+        let manifest = try ManifestBuilder().build([SourceSelection(root: file)])
+        let dest = fs.root.appendingPathComponent("dest")
+        // Finder counts purgeable APFS space as available; a copy must not be blocked by the lower statfs number.
+        let preflight = Preflight { _ in VolumeInfo(id: "test", root: fs.root, immediateFree: 10_000_000, importantCapacity: 10_000_000_000) }
+        let check = try preflight.check(manifest: manifest, destination: dest)
+        XCTAssertTrue(check.canStart, check.blockers.joined())
+        XCTAssertEqual(check.availableBytes, 10_000_000_000)
+        XCTAssertGreaterThan(check.immediateFree ?? 0, 0)
+        XCTAssertFalse(check.warnings.isEmpty)
     }
     func testFailureResultKeepsMessageVisible() {
         let failure = PreflightResult.failure("空间与路径检查失败，请重试：模拟错误")

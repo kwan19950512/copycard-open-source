@@ -27,6 +27,13 @@ public struct VolumeInspector {
         guard statfs(url.path, &info) == 0 else { return nil }
         return Int64(clamping: UInt64(info.f_bavail) * UInt64(info.f_bsize))
     }
+    /// Finder-consistent available bytes: immediate free plus space macOS can reclaim on demand.
+    public static func effectiveCapacity(_ url: URL) -> Int64? {
+        let immediate = immediateCapacity(url)
+        let reclaimable = (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage) ?? nil
+        return [immediate, reclaimable].compactMap { $0 }.max()
+    }
     public func inspect(_ url: URL) throws -> VolumeInfo {
         var existing = URL(fileURLWithPath: try PathSafety.existingAncestor(url).path)
         existing.removeAllCachedResourceValues()

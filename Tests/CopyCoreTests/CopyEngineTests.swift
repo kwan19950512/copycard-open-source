@@ -2,6 +2,15 @@ import XCTest
 import Darwin
 @testable import CopyCore
 
+final class CopyEngineSpaceTests: XCTestCase {
+    func testAvailableSpaceMatchesFinderMetric() throws {
+        let fs = try TestFiles()
+        let immediate = try XCTUnwrap(VolumeInspector().inspect(fs.root).immediateFree)
+        let engine = try CopyEngine.availableSpace(fs.root)
+        XCTAssertGreaterThanOrEqual(engine, immediate)
+    }
+}
+
 private final class ObservedIO: FileIO {
     let real = SystemFileIO()
     var readbackFD: Int32 = -1

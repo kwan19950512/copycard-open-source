@@ -123,7 +123,8 @@ struct BrowserItem: Identifiable, Hashable {
                     }
                 }
                 let volume = try await Task.detached { try VolumeInspector().inspect(url) }.value
-                guard navigationToken == token else { return }; freeBytes = volume.immediateFree
+                guard navigationToken == token else { return }
+                freeBytes = [volume.immediateFree, volume.importantCapacity].compactMap { $0 }.max()
             } catch {
                 guard navigationToken == token else { return }
                 self.error = Self.readable(error); items = []; freeBytes = nil
@@ -135,7 +136,7 @@ struct BrowserItem: Identifiable, Hashable {
     func refreshFreeSpace() {
         let url = location; let token = navigationToken
         Task {
-            let free = await Task.detached { VolumeInspector.immediateCapacity(url) }.value
+            let free = await Task.detached { VolumeInspector.effectiveCapacity(url) }.value
             guard navigationToken == token else { return }
             if let free { freeBytes = free }
         }

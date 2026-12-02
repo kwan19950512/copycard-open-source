@@ -34,11 +34,14 @@ struct TransferPreview: View {
                     if let value = app.draftChecks[destination] {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(destination.path).lineLimit(1).truncationMode(.middle)
-                            Text("即时可用 \(bytesLabel(value.immediateFree)) · 系统另有可回收 \(bytesLabel(value.importantCapacity))（不参与本次判定）")
+                            Text("可用 \(bytesLabel(value.availableBytes))（与访达一致，含系统可回收）· 即时可用 \(bytesLabel(value.immediateFree))")
                             Text("本次需写入 \(bytesLabel(value.remainingBytes)) · 其他任务/同盘目标预留 \(bytesLabel(value.reservedBytes)) · 安全余量 \(bytesLabel(value.safetyReserve))")
                             Text("检查于 \(AppTime.minute(value.checkedAt)) · 加入后预计剩余 \(bytesLabel(value.projectedFree))（可为负）")
+                            ForEach(value.warnings, id: \.self) { warning in
+                                Text(warning).foregroundStyle(.orange)
+                            }
                             if value.spaceShortfall > 0 {
-                                Text("即时空间仍差 \(bytesLabel(value.spaceShortfall))；释放目标盘空间后请重新检查。")
+                                Text("可用空间仍差 \(bytesLabel(value.spaceShortfall))；释放目标盘空间后请重新检查。")
                                     .foregroundStyle(.red).fontWeight(.semibold)
                                 let releasable = value.reservedTasks.filter { $0.state == .paused || $0.state == .needsAttention }
                                 if !value.reservedTasks.isEmpty {
