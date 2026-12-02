@@ -1,5 +1,15 @@
 import Foundation
+import Darwin
 
+public struct ReservedTask: Sendable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var state: JobState
+    public var bytes: Int64
+    public init(id: UUID, name: String, state: JobState, bytes: Int64) {
+        self.id = id; self.name = name; self.state = state; self.bytes = bytes
+    }
+}
 public struct PreflightResult: Sendable {
     public var blockers: [String]
     public var conflicts: [String]
@@ -11,53 +21,98 @@ public struct PreflightResult: Sendable {
     public var reservedBytes: Int64 = 0
     public var safetyReserve: Int64 = 0
     public var checkedAt: Date = Date()
+    /// Immediate free space still missing for this batch. Zero when the check is not space limited.
+    public var spaceShortfall: Int64 = 0
+    /// Incomplete jobs whose confirmed reservation is part of `reservedBytes`.
+    public var reservedTasks: [ReservedTask] = []
     public var canStart: Bool { blockers.isEmpty }
+    public init(blockers: [String], conflicts: [String], requiredBytes: Int64, projectedFree: Int64?,
+                immediateFree: Int64?, importantCapacity: Int64?, remainingBytes: Int64 = 0,
+                reservedBytes: Int64 = 0, safetyReserve: Int64 = 0, checkedAt: Date = Date(),
+                spaceShortfall: Int64 = 0, reservedTasks: [ReservedTask] = []) {
+        self.blockers = blockers; self.conflicts = conflicts; self.requiredBytes = requiredBytes
+        self.projectedFree = projectedFree; self.immediateFree = immediateFree
+        self.importantCapacity = importantCapacity; self.remainingBytes = remainingBytes
+        self.reservedBytes = reservedBytes; self.safetyReserve = safetyReserve
+        self.checkedAt = checkedAt; self.spaceShortfall = spaceShortfall; self.reservedTasks = reservedTasks
+    }
+    /// A failed check stays visible instead of leaving the preview stuck on a spinner.
+    public static func failure(_ message: String) -> PreflightResult {
+        PreflightResult(blockers: [message], conflicts: [], requiredBytes: 0, projectedFree: nil,
+                        immediateFree: nil, importantCapacity: nil)
+    }
 }
 public struct Preflight {
     private let inspect: (URL) throws -> VolumeInfo
     public init(inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) { self.inspect = inspect }
-    public static func remainingWriteBytes(manifest: CopyManifest, destination: URL) throws -> Int64 {
+    /// Bytes already present in a resumable `.copycard-<entryID>-*.partial` file for this job.
+    /// A paused job only needs the remaining bytes, not another full copy of the file.
+    public static func resumablePartialBytes(job: TransferJob) -> [UUID: Int64] {
+        var result: [UUID: Int64] = [:]
+        for entry in job.manifest.entries where entry.kind == .file {
+            guard let name = job.results[entry.id]?.temporaryName,
+                  name.hasPrefix(".copycard-\(entry.id.uuidString)-"), name.hasSuffix(".partial"), !name.contains("/"),
+                  let currentSource = try? FileFingerprint.read(entry.sourceURL).1, currentSource == entry.fingerprint else { continue }
+            let url = job.destination.appendingPathComponent(entry.relativePath).deletingLastPathComponent().appendingPathComponent(name)
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == geteuid(), info.st_nlink == 1,
+                  info.st_size > 0, info.st_size <= entry.size else { continue }
+            result[entry.id] = Int64(info.st_size)
+        }
+        return result
+    }
+    public static func remainingWriteBytes(manifest: CopyManifest, destination: URL, resumableBytes: [UUID: Int64] = [:], checkCancellation: () throws -> Void = {}) throws -> Int64 {
         _ = try PathSafety.directoryWithoutLinks(destination)
         var total: Int64 = 0
         for entry in manifest.entries where entry.kind == .file {
+            try checkCancellation()
             do { _ = try FileFingerprint.read(destination.appendingPathComponent(entry.relativePath)) }
             catch let error as POSIXError where error.code == .ENOENT {
-                let (next, overflow) = total.addingReportingOverflow(entry.size)
-                guard !overflow, entry.size >= 0 else { throw CopyProblem.invalid("容量超出可计算范围") }; total = next
+                let resumed = min(max(0, resumableBytes[entry.id] ?? 0), entry.size)
+                let needed = entry.size - resumed
+                let (next, overflow) = total.addingReportingOverflow(needed)
+                guard !overflow, needed >= 0 else { throw CopyProblem.invalid("容量超出可计算范围") }; total = next
             }
         }
         return total // Existing objects are verified or conflicted, never overwritten.
     }
-    public static func reservedBytes(jobs: [TransferJob], volumeID: String, excluding: UUID? = nil) throws -> Int64 {
+    /// User-confirmed incomplete jobs keep their claim on space; the preview can list them and
+    /// the user may explicitly cancel those jobs to release the reservation.
+    public static func reservedBreakdown(jobs: [TransferJob], volumeID: String, excluding: UUID? = nil,
+                                         checkCancellation: () throws -> Void = {}) throws -> (bytes: Int64, tasks: [ReservedTask]) {
         var total: Int64 = 0
-        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID && [.pending,.queued,.running,.paused,.needsAttention].contains(job.state) {
-            _ = try PathSafety.directoryWithoutLinks(job.destination)
-            for entry in job.manifest.entries where entry.kind == .file {
-                let path = job.destination.appendingPathComponent(entry.relativePath).standardizedFileURL
-                do { _ = try FileFingerprint.read(path) }
-                catch let error as POSIXError where error.code == .ENOENT {
-                    // Separate jobs can hold separate partial files, even for the same final path.
-                    let (next, overflow) = total.addingReportingOverflow(entry.size)
-                    guard !overflow, entry.size >= 0 else { throw CopyProblem.invalid("排队容量超出可计算范围") }; total = next
-                }
-            }
+        var tasks: [ReservedTask] = []
+        for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID
+            && [.pending,.queued,.running,.paused,.needsAttention].contains(job.state) {
+            let bytes = try remainingWriteBytes(manifest: job.manifest, destination: job.destination,
+                                                resumableBytes: resumablePartialBytes(job: job), checkCancellation: checkCancellation)
+            if bytes > 0 { tasks.append(ReservedTask(id: job.id, name: job.displayName, state: job.state, bytes: bytes)) }
+            let (next, overflow) = total.addingReportingOverflow(bytes)
+            guard !overflow else { throw CopyProblem.invalid("排队容量超出可计算范围") }; total = next
         }
-        return total
+        return (total, tasks)
     }
-    public func check(manifest: CopyManifest, destination: URL, reservedBytes: Int64 = 0) throws -> PreflightResult {
+    public static func reservedBytes(jobs: [TransferJob], volumeID: String, excluding: UUID? = nil, checkCancellation: () throws -> Void = {}) throws -> Int64 {
+        try reservedBreakdown(jobs: jobs, volumeID: volumeID, excluding: excluding, checkCancellation: checkCancellation).bytes
+    }
+    public func check(manifest: CopyManifest, destination: URL, reservedBytes: Int64 = 0, resumableBytes: [UUID: Int64] = [:],
+                      reservedTasks: [ReservedTask] = [], checkCancellation: () throws -> Void = {}) throws -> PreflightResult {
         let volume = try inspect(destination)
         var blockers: [String] = []; var conflicts: [String] = []
         do { _ = try PathSafety.directoryWithoutLinks(destination) }
         catch { blockers.append(error.localizedDescription) }
         if volume.readOnly { blockers.append("目标磁盘只读") }
         if reservedBytes < 0 { blockers.append("队列空间预留无效") }
-        for source in manifest.selections where PathSafety.contains(source.root, destination) {
-            blockers.append("目标不能位于来源内部：\(source.root.lastPathComponent)")
+        for source in manifest.selections {
+            try checkCancellation()
+            if PathSafety.contains(source.root, destination) { blockers.append("目标不能位于来源内部：\(source.root.lastPathComponent)") }
         }
         let existing = try PathSafety.existingAncestor(destination)
         if !FileManager.default.isWritableFile(atPath: existing.path) { blockers.append("没有目标目录写入权限") }
         var names = Set<String>()
         for entry in manifest.entries {
+            try checkCancellation()
             do { try PathSafety.validateRelative(entry.relativePath) }
             catch { blockers.append("无效路径：\(entry.relativePath)"); continue }
             var key = entry.relativePath.precomposedStringWithCanonicalMapping
@@ -79,18 +134,30 @@ public struct Preflight {
             }
         }
         let remaining: Int64
-        do { remaining = try Self.remainingWriteBytes(manifest: manifest, destination: destination) }
-        catch { remaining = manifest.totalBytes; blockers.append("无法检查目标现有文件，不能确定剩余写入量：\(error.localizedDescription)") }
+        try checkCancellation()
+        do { remaining = try Self.remainingWriteBytes(manifest: manifest, destination: destination, resumableBytes: resumableBytes, checkCancellation: checkCancellation) }
+        catch { try checkCancellation(); remaining = manifest.totalBytes; blockers.append("无法检查目标现有文件，不能确定剩余写入量：\(error.localizedDescription)") }
         let reserve = max(Int64(67_108_864), remaining / 100)
         let (base, overflow1) = remaining.addingReportingOverflow(max(0, reservedBytes))
         let (required, overflow2) = base.addingReportingOverflow(reserve)
         if overflow1 || overflow2 { blockers.append("所需容量超出可计算范围") }
+        var spaceShortfall: Int64 = 0
         if let free = volume.immediateFree {
-            if free < required { blockers.append("即时可用空间不足：还差 \(max(0, required - free)) 字节（含其他任务预留和安全余量）。释放目标盘空间后重新检查；系统可清理容量不等于已经释放。") }
+            if free < required {
+                spaceShortfall = required - free
+                var message = "即时可用空间不足：还差 \(spaceShortfall) 字节（含其他任务预留和安全余量）。请释放目标盘空间后点「重新检查空间」；系统可清理容量不等于已经释放。"
+                if volume.root.path != "/" {
+                    message += " 目标在外接盘时，请清空该盘自己的废纸篓。"
+                } else if volume.importantCapacity != nil {
+                    message += " 若已清倒废纸篓仍没有变化，可能是 Time Machine 本地快照或其他进程占用。"
+                }
+                blockers.append(message)
+            }
         } else { blockers.append("无法确定即时可用容量，请重新连接目标") }
         return PreflightResult(blockers: blockers, conflicts: conflicts, requiredBytes: required,
-                               projectedFree: overflow1 || overflow2 ? nil : volume.immediateFree.map { $0 - base },
+                               projectedFree: overflow1 || overflow2 ? nil : volume.immediateFree.map { $0 - required },
                                immediateFree: volume.immediateFree, importantCapacity: volume.importantCapacity,
-                               remainingBytes: remaining, reservedBytes: max(0, reservedBytes), safetyReserve: reserve)
+                               remainingBytes: remaining, reservedBytes: max(0, reservedBytes), safetyReserve: reserve,
+                               spaceShortfall: spaceShortfall, reservedTasks: reservedTasks)
     }
 }

@@ -22,12 +22,24 @@ struct WorkspaceView: View {
     init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
     var body: some View {
         VStack(spacing: 0) {
+            if let error = app.error {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    ScrollView { Text(error).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxHeight: 72)
+                    Button { app.error = nil } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).help("关闭提示")
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35)))
+                .padding(.horizontal, 10).padding(.top, 8)
+            }
             HSplitView {
                 BrowserView(browser: workspace.left, app: app)
                 if !app.copiedSources.isEmpty {
                     CopyShelfView(app: app).frame(minWidth: 240, idealWidth: 280, maxWidth: 340)
                 }
-            }
+            }.frame(maxHeight: .infinity)
             Divider()
             if app.preparing && app.draft == nil {
                 HStack {
@@ -39,21 +51,22 @@ struct WorkspaceView: View {
             if let job = app.draft { TransferPreview(job: job, app: app) }
             TaskQueueView(app: app)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .background(LinearGradient(colors: [Color(red: 0.035, green: 0.09, blue: 0.18), Color(red: 0.025, green: 0.035, blue: 0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
-        .alert("操作未完成", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
-            Button("知道了") { app.error = nil }
-        } message: { Text(app.error ?? "") }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in app.refreshClipboardSelection() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            app.refreshClipboardSelection()
+            app.refreshDiskCapacity()
+            app.recheckDraftSpaceIfNeeded()
+        }
     }
 }
 
 struct BrowserView: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var app: AppModel
+    @AppStorage("showRecentLocations") private var showRecentLocations = false
     @State private var volumes: [URL] = []
-    @State private var newFolder = false
-    @State private var folderName = "新建文件夹"
     @State private var dropTargeted = false
     @StateObject private var dropRequests = DropRequestCoordinator()
     @State private var aiReview: AIReviewModel?
@@ -82,10 +95,10 @@ struct BrowserView: View {
                         }
                     }
                 }
-                if !app.recent.isEmpty {
+                if showRecentLocations, !app.recent.isEmpty {
                     Section("最近位置") { ForEach(app.recent, id: \.self) { sidebar($0.lastPathComponent, "clock", $0) } }
                 }
-            }.listStyle(.sidebar).scrollContentBackground(.hidden).frame(minWidth: 175, idealWidth: 205, maxWidth: 235)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden).frame(minWidth: 175, idealWidth: 205, maxWidth: 235, maxHeight: .infinity)
                 .background(Color(red: 0.055, green: 0.085, blue: 0.14))
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -117,7 +130,7 @@ struct BrowserView: View {
                         if let batch = app.copiedBatches.first(where: { $0.id == app.selectedCopyBatchID }) {
                             Text("当前批次：\(batch.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Button { folderName = "新建文件夹"; newFolder = true } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
+                        Button { createFolder() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
                             .buttonStyle(NavyActionStyle())
                             .keyboardShortcut("n", modifiers: [.command, .shift])
                         Spacer(minLength: 0)
@@ -129,19 +142,21 @@ struct BrowserView: View {
                 }.controlSize(.regular).padding(.horizontal, 14).padding(.vertical, 9)
                     .background(Color(red: 0.045, green: 0.07, blue: 0.115))
                 Divider()
-                if let error = browser.error {
-                    VStack(spacing: 12) {
-                        ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
-                        HStack {
-                            Button("重新尝试") { browser.refresh() }
-                            Button("选择其他位置…") { chooseLocation() }
+                Group {
+                    if let error = browser.error {
+                        VStack(spacing: 12) {
+                            ContentUnavailableView("无法读取这个位置", systemImage: "folder.badge.questionmark", description: Text(error))
+                            HStack {
+                                Button("重新尝试") { browser.refresh() }
+                                Button("选择其他位置…") { chooseLocation() }
+                            }
                         }
-                    }
-                } else if browser.mode == .icons {
-                    IconBrowser(browser: browser, app: app, onNewFolder: { folderName = "新建文件夹"; newFolder = true }).id(browser.location)
-                } else if browser.mode == .list {
-                    FileListBrowser(browser: browser, app: app, onNewFolder: { folderName = "新建文件夹"; newFolder = true })
-                } else { ColumnBrowser(browser: browser, app: app, onNewFolder: { folderName = "新建文件夹"; newFolder = true }) }
+                    } else if browser.mode == .icons {
+                        IconBrowser(browser: browser, app: app, onNewFolder: { createFolder() }).id(browser.location)
+                    } else if browser.mode == .list {
+                        FileListBrowser(browser: browser, app: app, onNewFolder: { createFolder() })
+                    } else { ColumnBrowser(browser: browser, app: app, onNewFolder: { createFolder() }) }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 Divider()
                 HStack {
                     Text(browser.selected.isEmpty ? "\(browser.items.count) 项" : "已选 \(browser.selectionCount) 项 · \(browser.selectionStatisticsFailed ? "无法统计大小" : bytesLabel(browser.selectionBytes))")
@@ -150,8 +165,9 @@ struct BrowserView: View {
                     Text("可用 \(bytesLabel(browser.freeBytes))").foregroundStyle(.secondary)
                     if browser.mode == .icons { Slider(value: $browser.iconSize, in: 32...112).frame(width: 75).help("图标大小") }
                 }.font(.caption).padding(10)
-            }.frame(minWidth: 300).background(Color(red: 0.035, green: 0.055, blue: 0.09))
+            }.frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color(red: 0.035, green: 0.055, blue: 0.09))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { reloadVolumes(); forwardRevealError(browser.revealError) }
         .onChange(of: browser.revealError) { _, error in
             forwardRevealError(error)
@@ -174,17 +190,6 @@ struct BrowserView: View {
             dropRequests.submit(providers, isValid: { browser.interactionRevision == revision }, apply: { try browser.revealDroppedFolders($0) }, fail: { app.error = $0.localizedDescription + "\n之前的文件选择已清除，请重新选择。" })
             return true
         }
-        .alert("新建文件夹", isPresented: $newFolder) {
-            TextField("文件夹名称", text: $folderName)
-            Button("创建") {
-                do {
-                    guard !folderName.isEmpty, !folderName.contains("/"), !folderName.contains("\0"), folderName != ".", folderName != ".." else { throw CopyProblem.invalid("文件夹名称不能为空，也不能含斜杠或使用 .、..") }
-                    try FileManager.default.createDirectory(at: browser.location.appendingPathComponent(folderName), withIntermediateDirectories: false)
-                    browser.refresh()
-                } catch { app.error = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
-        }
     }
     private func sidebar(_ name: String, _ icon: String, _ url: URL) -> some View {
         ForEach(tree.visibleNodes(root: url)) { node in
@@ -196,9 +201,25 @@ struct BrowserView: View {
     private func forwardRevealError(_ error: String?) {
         if let error { app.error = error; browser.revealError = nil }
     }
+    private func createFolder() {
+        NewFolderPrompt.present { name in
+            guard let name else { return }
+            do {
+                guard !name.isEmpty, !name.contains("/"), !name.contains("\0"), name != ".", name != ".." else {
+                    throw CopyProblem.invalid("文件夹名称不能为空，也不能含斜杠或使用 .、..")
+                }
+                let url = browser.location.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                // Select the new folder in place; navigating to the same parent would add a no-op back entry.
+                browser.refresh()
+                browser.select([url])
+                browser.revealedURL = url
+            } catch { app.error = FileErrorMessage.describe(error) }
+        }
+    }
     private func chooseLocation() {
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url {
+        app.chooseFolder(message: "选择一个位置浏览；不会开始拷贝。", createDirectories: false) { url in
+            guard let url else { return }
             do { try app.directoryAccess.recordSelection([url], confirmBuild: false) }
             catch { app.error = "位置已选中，但未能保存访问记录：\(error.localizedDescription)" }
             browser.navigate(url); app.remember(url)
@@ -206,9 +227,10 @@ struct BrowserView: View {
     }
     private func chooseDestination(currentFolder: Bool = false) {
         let sources = currentFolder ? [browser.location] : Array(browser.selected)
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
-        panel.message = "选择目标文件夹。随后会显示路径与容量预览。"
-        if panel.runModal() == .OK, let destination = panel.url { app.prepare(sources: sources, destination: destination) }
+        app.chooseFolder(message: "选择目标文件夹。随后会显示路径与容量预览。", createDirectories: true) { destination in
+            guard let destination else { return }
+            app.prepare(sources: sources, destination: destination)
+        }
     }
     private func reloadVolumes() { volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [] }
 }

@@ -21,6 +21,12 @@ public struct VolumeInfo: Codable, Sendable {
 }
 public struct VolumeInspector {
     public init() {}
+    /// Immediate free bytes without spawning diskutil; used for frequent capacity refreshes.
+    public static func immediateCapacity(_ url: URL) -> Int64? {
+        var info = statfs()
+        guard statfs(url.path, &info) == 0 else { return nil }
+        return Int64(clamping: UInt64(info.f_bavail) * UInt64(info.f_bsize))
+    }
     public func inspect(_ url: URL) throws -> VolumeInfo {
         var existing = URL(fileURLWithPath: try PathSafety.existingAncestor(url).path)
         existing.removeAllCachedResourceValues()

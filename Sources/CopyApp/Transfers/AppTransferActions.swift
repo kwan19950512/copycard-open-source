@@ -121,17 +121,22 @@ extension AppModel {
                 for (destination, group) in groups {
                     let first = group[0]
                     let manifest = CopyManifest(selections: group.flatMap { $0.manifest.selections }, entries: group.flatMap { $0.manifest.entries }, volumes: group.flatMap { $0.manifest.volumes })
-                    let reserved = try Preflight.reservedBytes(jobs: jobs.filter { job in !candidates.contains { $0.id == job.id } }, volumeID: first.destinationVolume.id)
-                    var check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: reserved)
+                    var resumable: [UUID: Int64] = [:]
+                    for job in group { resumable.merge(Preflight.resumablePartialBytes(job: job)) { max($0, $1) } }
+                    let breakdown = try Preflight.reservedBreakdown(jobs: jobs.filter { job in !candidates.contains { $0.id == job.id } }, volumeID: first.destinationVolume.id)
+                    let reserved = breakdown.bytes
+                    var check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: reserved,
+                                                      resumableBytes: resumable, reservedTasks: breakdown.tasks)
                     // Different target folders on the same volume still share available bytes.
                     let siblingBytes = try groups.filter { $0.key != destination && $0.value[0].destinationVolume.id == first.destinationVolume.id }.values.flatMap { $0 }.reduce(Int64(0)) { total, job in
-                        let bytes = try Preflight.remainingWriteBytes(manifest: job.manifest, destination: job.destination)
+                        let bytes = try Preflight.remainingWriteBytes(manifest: job.manifest, destination: job.destination, resumableBytes: Preflight.resumablePartialBytes(job: job))
                         let (sum, overflow) = total.addingReportingOverflow(bytes)
                         guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; return sum
                     }
                     let (allReserved, overflow) = reserved.addingReportingOverflow(siblingBytes)
                     guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }
-                    if siblingBytes > 0 { check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: allReserved) }
+                    if siblingBytes > 0 { check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: allReserved,
+                                                                         resumableBytes: resumable, reservedTasks: breakdown.tasks) }
                     output[destination] = check
                 }
                 return output
@@ -140,16 +145,66 @@ extension AppModel {
             draftChecks = checks
             var combined = checks.values.first!
             combined.blockers = checks.values.flatMap(\.blockers); combined.conflicts = checks.values.flatMap(\.conflicts)
+            // A shortage on any target must keep the automatic re-check alive.
+            combined.spaceShortfall = checks.values.reduce(0) { $0 + $1.spaceShortfall }
             draftPreflight = combined
-        } catch { if preflightID == token { draftPreflight = nil; self.error = error.localizedDescription } }
+        } catch {
+            guard preflightID == token else { return }
+            draftChecks = [:]
+            draftPreflight = .failure("空间与路径检查失败，请重试：\(error.localizedDescription)")
+        }
     }
     func recheckDraftSpace() {
         guard draft != nil, !preparing, !acceptingDraft else { return }
         preparing = true; draftPreflight = nil; draftChecks = [:]
+        refreshDiskCapacity()
         let token = UUID(); preparationID = token
         preparationTask = Task {
             await refreshDraftPreflight()
             if preparationID == token { preparing = false; preparationTask = nil }
+        }
+    }
+    /// Returning from Finder after cleaning up space should re-read both the sidebar capacity and the preview.
+    func recheckDraftSpaceIfNeeded() {
+        guard draft != nil, !preparing, !acceptingDraft else { return }
+        guard let check = draftPreflight else { recheckDraftSpace(); return }
+        // Re-reading is only useful when the last result was stale: space ran out or the check itself failed.
+        let spaceBlocked = check.spaceShortfall > 0 || check.blockers.contains { $0.contains("即时可用空间不足") || $0.contains("无法确定即时可用容量") }
+        if spaceBlocked || check.blockers.contains(where: { $0.hasPrefix("空间与路径检查失败") }) {
+            recheckDraftSpace()
+        }
+    }
+    func refreshDiskCapacity() {
+        for workspace in registry.workspaces {
+            workspace.left.refreshFreeSpace()
+            workspace.right?.refreshFreeSpace()
+        }
+    }
+    /// Opens the Trash for the volume that actually holds the destination; external volumes use their own Trash.
+    func openTrash(for destination: URL?) {
+        if let destination,
+           let volumeRoot = try? destination.resourceValues(forKeys: [.volumeURLKey]).volume,
+           volumeRoot.standardizedFileURL.path != "/" {
+            let volumeTrash = volumeRoot.appendingPathComponent(".Trashes").appendingPathComponent(String(getuid()))
+            NSWorkspace.shared.open(FileManager.default.fileExists(atPath: volumeTrash.path) ? volumeTrash : volumeRoot)
+            return
+        }
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
+    }
+    func releaseReservedTasks(_ tasks: [ReservedTask]) {
+        guard let queue, !preparing, !acceptingDraft else { return }
+        let releasable = tasks.filter { $0.state == .paused || $0.state == .needsAttention }
+        guard !releasable.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "取消这些未完成任务，释放空间预留？"
+        alert.informativeText = "已复制的文件会保留，不会被删除；任务改为已取消，之后仍可重新开始或重新扫描。\n\n"
+            + releasable.map { "- \($0.name)（\($0.state.label)，预留 \(ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file))）" }.joined(separator: "\n")
+        alert.addButton(withTitle: "取消这些任务")
+        alert.addButton(withTitle: "返回")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            for task in releasable { try? await queue.cancel(id: task.id) }
+            self.recheckDraftSpace()
         }
     }
     func excludeUnsupportedFromDraft() {
@@ -166,9 +221,14 @@ extension AppModel {
     }
     func changeDraftDestination(jobID: UUID? = nil) {
         guard draft != nil, !preparing, !acceptingDraft else { return }
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url {
-            retargetDraft(to: url, jobID: jobID)
+        chooseFolder(message: "选择新的目标文件夹。随后会重新检查路径与容量。", createDirectories: true) { [weak self] url in
+            guard let self, self.draft != nil, !self.preparing, !self.acceptingDraft else { return }
+            guard let url else {
+                // Cancelling the panel must not leave a preview without any check.
+                if self.draftPreflight == nil { self.recheckDraftSpace() }
+                return
+            }
+            self.retargetDraft(to: url, jobID: jobID)
         }
     }
     func retargetDraft(to url: URL, jobID: UUID? = nil) {
@@ -183,7 +243,12 @@ extension AppModel {
                 }
                 guard token == preparationID, !Task.isCancelled else { return }
                 draft = updated.first; additionalDrafts = Array(updated.dropFirst()); await refreshDraftPreflight()
-            } catch { if token == preparationID { self.error = error.localizedDescription } }
+            } catch {
+                if token == preparationID {
+                    self.error = error.localizedDescription
+                    self.draftPreflight = .failure("目标未更新，空间与路径检查没有完成：\(error.localizedDescription)")
+                }
+            }
             if token == preparationID { preparing = false; preparationTask = nil }
         }
     }
@@ -205,9 +270,41 @@ extension AppModel {
         }
     }
     func startJobs(_ ids: [UUID]) {
-        guard let queue else { return }; sessionsStarted.formUnion(ids)
+        guard let queue else { return }
+        let fresh = ids.filter { !startingJobIDs.contains($0) }
+        guard !fresh.isEmpty else { return }
+        startingJobIDs.formUnion(fresh); sessionsStarted.formUnion(fresh); queueExpanded = true
         if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.requestPermission() }
-        Task { do { try await queue.start(ids: ids) } catch { self.error = error.localizedDescription } }
+        Task {
+            do { try await queue.start(ids: fresh) } catch { self.error = error.localizedDescription }
+            // Apply every pause/cancel requested while start was still running; a slow store sync gives
+            // the user several seconds to click, so one pass can lose a later click.
+            while true {
+                var handled = false
+                for id in fresh {
+                    guard let action = pendingStartInterruptions[id] else { continue }
+                    do {
+                        if action == .cancelled { try await queue.cancel(id: id) }
+                        else { try await queue.pause(id: id) }
+                        pendingStartInterruptions[id] = nil; handled = true
+                    } catch {
+                        pendingStartInterruptions[id] = nil
+                        self.error = error.localizedDescription
+                    }
+                }
+                if !handled { break }
+            }
+            startingJobIDs.subtract(fresh)
+            for id in fresh { pendingStartInterruptions[id] = nil }
+        }
+    }
+    func pauseJob(_ id: UUID) {
+        if startingJobIDs.contains(id) { if pendingStartInterruptions[id] != .cancelled { pendingStartInterruptions[id] = .paused }; return }
+        perform { try await $0.pause(id: id) }
+    }
+    func cancelJob(_ id: UUID) {
+        if startingJobIDs.contains(id) { pendingStartInterruptions[id] = .cancelled; return }
+        perform { try await $0.cancel(id: id) }
     }
     func rescanAndContinue(_ job: TransferJob) {
         guard let queue, !hasDraftActivity else { error = "请先完成当前预览，再重新扫描任务。"; return }

@@ -126,8 +126,18 @@ struct BrowserItem: Identifiable, Hashable {
                 guard navigationToken == token else { return }; freeBytes = volume.immediateFree
             } catch {
                 guard navigationToken == token else { return }
-                self.error = error.localizedDescription; items = []; freeBytes = nil
+                self.error = Self.readable(error); items = []; freeBytes = nil
             }
+        }
+    }
+    nonisolated static func readable(_ error: Error) -> String { FileErrorMessage.describe(error) }
+    /// Re-read the current volume's capacity without rebuilding the directory listing or spawning diskutil.
+    func refreshFreeSpace() {
+        let url = location; let token = navigationToken
+        Task {
+            let free = await Task.detached { VolumeInspector.immediateCapacity(url) }.value
+            guard navigationToken == token else { return }
+            if let free { freeBytes = free }
         }
     }
     nonisolated static func readDirectory(_ url: URL) throws -> [BrowserItem] {

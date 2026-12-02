@@ -66,16 +66,23 @@ private struct TaskRow: View {
                 Text(job.state.label).fontWeight(.semibold)
                 Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes))").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if job.state == .pending {
+                if app.startingJobIDs.contains(job.id) {
+                    ProgressView().controlSize(.small)
+                    Text(app.pendingStartInterruptions[job.id] == .cancelled ? "正在取消…" : (app.pendingStartInterruptions[job.id] == .paused ? "正在暂停…" : "正在启动…")).font(.caption)
+                    Button("暂停") { app.pauseJob(job.id) }.buttonStyle(NavyActionStyle())
+                } else if job.state == .pending {
                     Button("开始拷贝") { app.startJobs([job.id]) }.buttonStyle(NavyActionStyle(primary: true))
                 } else if job.state == .running || job.state == .queued {
-                    Button("暂停") { app.perform { try await $0.pause(id: job.id) } }.buttonStyle(NavyActionStyle())
+                    Button("暂停") { app.pauseJob(job.id) }.buttonStyle(NavyActionStyle())
                 } else if job.state == .needsAttention && !expanded {
                     Button("查看问题") { expanded = true }.buttonStyle(NavyActionStyle())
                 }
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }.buttonStyle(NavyActionStyle())
             }
             TransferRouteView(job: job, showPaths: false)
+            if job.state == .queued && !app.startingJobIDs.contains(job.id) {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("排队等待前面的任务完成…").font(.callout) }
+            }
             if let date = job.historicalEndDate {
                 Text("\(job.state == .completed ? "完成于" : "结束于") \(AppTime.minute(date))\(job.endedAt == nil ? "（历史记录）" : "")")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
@@ -98,7 +105,9 @@ private struct TaskRow: View {
                 Text("另有 \(job.excludedCount) 项明确排除，未复制、未校验；详见报告。").font(.callout).foregroundStyle(.orange)
                 if expanded { ForEach(job.excludedEntries ?? []) { entry in Text(entry.relativePath).font(.caption).textSelection(.enabled) } }
             }
-            if let message = job.message { Text(message).font(.caption).foregroundStyle(.orange) }
+            if job.state == .running, progress == nil, let message = job.message, message.hasPrefix("正在检查") {
+                HStack { ProgressView().controlSize(.small); Text(message).font(.callout) }
+            } else if let message = job.message { Text(message).font(.caption).foregroundStyle(.orange) }
             let timeWarnings = job.results.values.filter { job.confirmedResult(for: $0.entryID)?.status == .existingVerified && job.confirmedResult(for: $0.entryID)?.message != nil }.count
             if timeWarnings > 0 {
                 Text("\(timeWarnings) 个已有文件内容一致，但创建/修改时间不同或无法核实；未修改已有时间。详情和报告列出文件。")
@@ -135,9 +144,9 @@ private struct TaskRow: View {
             .overlay(RoundedRectangle(cornerRadius: 12).fill(tint.opacity(0.08)).allowsHitTesting(false))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.35)))
             .contextMenu {
-                if job.state == .running || job.state == .queued { Button("暂停") { app.perform { try await $0.pause(id: job.id) } } }
-                else if job.state != .completed && job.state != .cancelled { Button(job.state == .pending ? "开始" : "继续 / 重新核验") { app.startJobs([job.id]) } }
-                if job.state != .completed && job.state != .cancelled { Button("取消任务（保留文件）") { app.perform { try await $0.cancel(id: job.id) } } }
+                if app.startingJobIDs.contains(job.id) || job.state == .running || job.state == .queued { Button("暂停") { app.pauseJob(job.id) } }
+                else if !app.startingJobIDs.contains(job.id) && job.state != .completed && job.state != .cancelled { Button(job.state == .pending ? "开始" : "继续 / 重新核验") { app.startJobs([job.id]) } }
+                if job.state != .completed && job.state != .cancelled { Button("取消任务（保留文件）") { app.cancelJob(job.id) } }
                 Divider()
                 ForEach(job.manifest.selections, id: \.root) { source in
                     Button("打开来源：" + source.root.lastPathComponent) {

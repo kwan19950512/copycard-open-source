@@ -34,18 +34,41 @@ struct TransferPreview: View {
                     if let value = app.draftChecks[destination] {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(destination.path).lineLimit(1).truncationMode(.middle)
-                            Text("即时可用 \(bytesLabel(value.immediateFree)) · 含可清理容量 \(bytesLabel(value.importantCapacity))（不按已释放计算）")
+                            Text("即时可用 \(bytesLabel(value.immediateFree)) · 系统另有可回收 \(bytesLabel(value.importantCapacity))（不参与本次判定）")
                             Text("本次需写入 \(bytesLabel(value.remainingBytes)) · 其他任务/同盘目标预留 \(bytesLabel(value.reservedBytes)) · 安全余量 \(bytesLabel(value.safetyReserve))")
-                            Text("检查于 \(AppTime.minute(value.checkedAt)) · 加入后预计剩余 \(bytesLabel(value.projectedFree))")
+                            Text("检查于 \(AppTime.minute(value.checkedAt)) · 加入后预计剩余 \(bytesLabel(value.projectedFree))（可为负）")
+                            if value.spaceShortfall > 0 {
+                                Text("即时空间仍差 \(bytesLabel(value.spaceShortfall))；释放目标盘空间后请重新检查。")
+                                    .foregroundStyle(.red).fontWeight(.semibold)
+                                let releasable = value.reservedTasks.filter { $0.state == .paused || $0.state == .needsAttention }
+                                if !value.reservedTasks.isEmpty {
+                                    Text("占用预留的任务：" + value.reservedTasks.map { "\($0.name)（\($0.state.label)）" }.joined(separator: "、"))
+                                    if !releasable.isEmpty {
+                                        Button("取消这些未完成任务以释放预留…") { app.releaseReservedTasks(value.reservedTasks) }
+                                            .buttonStyle(.link)
+                                            .help("已复制的文件会保留；取消后可以重新检查空间")
+                                    }
+                                }
+                            }
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Button("重新检查空间") { app.recheckDraftSpace() }.disabled(app.preparing || app.acceptingDraft)
+                HStack(spacing: 8) {
+                    Button("重新检查空间") { app.recheckDraftSpace() }.disabled(app.preparing || app.acceptingDraft)
+                    Button("打开废纸篓") { app.openTrash(for: job.destination) }.help("打开目标盘对应的废纸篓；清理后回到本窗口会自动重新检查空间")
+                }
                 if !check.blockers.isEmpty {
                     ScrollView { Text(check.blockers.joined(separator: "\n")).font(.callout).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 80)
                 }
                 if !check.conflicts.isEmpty { Text("\(check.conflicts.count) 项同名文件会先完整校验；内容不同则留待处理。").font(.caption).foregroundStyle(.orange) }
-            } else { ProgressView("正在检查空间和路径…").controlSize(.small) }
+            } else if app.preparing {
+                ProgressView("正在检查空间和路径…").controlSize(.small)
+            } else {
+                HStack(spacing: 8) {
+                    Text("空间与路径检查没有完成。").font(.callout).foregroundStyle(.orange)
+                    Button("重新检查") { app.recheckDraftSpace() }
+                }
+            }
             let unsupported = app.draftJobs.flatMap { $0.manifest.entries }.filter { $0.kind == .unsupported }
             if !unsupported.isEmpty {
                 HStack(alignment: .top) {
@@ -68,7 +91,12 @@ struct TransferPreview: View {
                 ScrollView { LazyVStack(alignment: .leading) { ForEach(app.draftJobs.flatMap { $0.manifest.entries }) { Text($0.relativePath).font(.caption).textSelection(.enabled) } } }.frame(maxHeight: 110)
             }
             HStack {
-                if app.snapshot.jobs.contains(where: { $0.id == job.id }) { Text("更换整个任务的目标；原目标中已拷贝的文件保留。新目标会重新复制整批内容。").font(.caption).foregroundStyle(.secondary) }
+                if app.acceptingDraft {
+                    ProgressView().controlSize(.small)
+                    Text("正在保存任务并准备启动…").font(.caption).foregroundStyle(.secondary)
+                } else if app.snapshot.jobs.contains(where: { $0.id == job.id }) {
+                    Text("更换整个任务的目标；原目标中已拷贝的文件保留。新目标会重新复制整批内容。").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("加入队列，稍后开始") { app.acceptDraft(start: false) }.disabled(app.draftPreflight?.canStart != true || app.preparing || app.acceptingDraft)
                 Button("开始拷贝并校验") { app.acceptDraft(start: true) }.buttonStyle(.borderedProminent).disabled(app.draftPreflight?.canStart != true || app.preparing || app.acceptingDraft)

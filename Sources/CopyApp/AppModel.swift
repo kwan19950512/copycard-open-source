@@ -40,6 +40,8 @@ import CopyCore
     let notifications = NotificationService()
     var eventMonitor: Any?
     var sessionsStarted = Set<UUID>()
+    @Published var startingJobIDs = Set<UUID>()
+    @Published var pendingStartInterruptions: [UUID: FileCopyStatus] = [:]
     private var controllers: [UUID: BrowserWindowController] = [:]
     private let dockProgress = CopyDockView()
     init(storage: URL? = nil) {
@@ -113,9 +115,15 @@ import CopyCore
     private func show(_ workspace: WorkspaceModel) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "拷卡"; window.minSize = NSSize(width: 680, height: 450)
+        window.title = "拷卡"
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace, app: self))
+        // A hosting controller fills the window content and, unlike a bare NSHostingView, does not
+        // resize the window when the transient content (for example an unreadable folder) shrinks.
+        window.contentViewController = NSHostingController(rootView: WorkspaceView(workspace: workspace, app: self))
+        // Set limits after installing the hosting content so its layout cannot reset them.
+        window.contentMinSize = NSSize(width: 680, height: 450)
+        window.minSize = NSSize(width: 680, height: 450)
+        window.setContentSize(NSSize(width: 1060, height: 720))
         let controller = BrowserWindowController(window: window)
         controller.onClose = { [weak self] in
             self?.registry.workspaces.removeAll { $0.id == workspace.id }; self?.controllers[workspace.id] = nil
@@ -123,6 +131,18 @@ import CopyCore
         window.delegate = controller; controllers[workspace.id] = controller
         window.center(); controller.showWindow(nil); window.makeKeyAndOrderFront(nil)
         workspace.left.refresh(); workspace.right?.refresh()
+    }
+    func chooseFolder(message: String, createDirectories: Bool, completion: @escaping @MainActor (URL?) -> Void) {
+        guard let window = NSApp.keyWindow ?? controllers.values.compactMap({ $0.window }).first(where: { $0.isVisible }) else {
+            completion(nil); return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = createDirectories
+        panel.message = message
+        panel.beginSheetModal(for: window) { response in
+            let url = response == .OK ? panel.url : nil
+            Task { @MainActor in completion(url) }
+        }
     }
     func merge(_ workspace: WorkspaceModel, other: WorkspaceModel) {
         guard workspace.right == nil, other.right == nil else { return }
@@ -139,7 +159,21 @@ import CopyCore
 
 @MainActor private final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
+    private var frameBeforeSheet: NSRect?
     func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        // SwiftUI resets contentMinSize on layout; clamp here so the window can never collapse.
+        let minimum = sender.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 680, height: 450)).size
+        return NSSize(width: max(frameSize.width, minimum.width), height: max(frameSize.height, minimum.height))
+    }
+    func windowWillBeginSheet(_ notification: Notification) { frameBeforeSheet = window?.frame }
+    func windowDidEndSheet(_ notification: Notification) {
+        guard let window, let before = frameBeforeSheet else { return }
+        frameBeforeSheet = nil
+        // Prompts must not leave the browsing window in a different size.
+        guard window.frame.size != before.size else { return }
+        window.setFrame(NSRect(origin: window.frame.origin, size: before.size), display: true)
+    }
 }
 
 func bytesLabel(_ value: Int64?) -> String {

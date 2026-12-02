@@ -65,7 +65,13 @@ import CopyCore
         }
         Task {
             do { try await queue.closeSession(); sender.reply(toApplicationShouldTerminate: true) }
-            catch { app.error = error.localizedDescription; sender.reply(toApplicationShouldTerminate: false) }
+            catch {
+                app.error = error.localizedDescription
+                let alert = NSAlert(); alert.messageText = "无法安全退出"
+                alert.informativeText = "任务进度没有安全保存：\(error.localizedDescription)\n可以稍后再退出，或先暂停任务。"
+                alert.runModal()
+                sender.reply(toApplicationShouldTerminate: false)
+            }
         }
         return .terminateLater
     }

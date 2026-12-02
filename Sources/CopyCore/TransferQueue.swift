@@ -13,6 +13,7 @@ public actor TransferQueue {
     private var persistenceError: String?
     private var maximumConcurrent = 2
     private var allowSharedDevice = false
+    private var preparingJobs = Set<UUID>()
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
         self.store = store; self.inspect = inspect; self.storeLock = try store.acquireLock(); jobs = try store.load()
         if try store.beginSession() {
@@ -83,7 +84,9 @@ public actor TransferQueue {
                 guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; reserved = sum
             }
             let manifest = CopyManifest(selections: group.flatMap { $0.manifest.selections }, entries: group.flatMap { $0.manifest.entries }, volumes: group.flatMap { $0.manifest.volumes })
-            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved)
+            var resumable: [UUID: Int64] = [:]
+            for job in group { resumable.merge(Preflight.resumablePartialBytes(job: job)) { max($0, $1) } }
+            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved, resumableBytes: resumable)
             guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
         }
     }
@@ -210,30 +213,30 @@ public actor TransferQueue {
             guard let i = jobs.firstIndex(where: { $0.id == id }) else { continue }
             let control = TransferControl(); controls[id] = control
             jobs[i].state = .running
-            do { try persist() } catch { jobs[i].state = .paused; controls[id] = nil; return }
+            // The queued state is already durable; running jobs are persisted again before any file write.
+            // After an interruption both states restore as paused, so a second full-store sync here adds no recovery value.
+            emit()
             runners[id] = Task { await self.run(id: id, control: control) }
         }
     }
     private func run(id: UUID, control: TransferControl) async {
-        defer { runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; emit(); pump() }
+        defer { preparingJobs.remove(id); runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; emit(); pump() }
         guard let initial = jobs.first(where: { $0.id == id }) else { return }
         do {
-            // Older pre-release snapshots have no anchor; require explicit retarget instead of trusting them.
-            guard let anchor = initial.destinationAnchor else { throw CopyProblem.invalid("旧任务缺少目录身份记录，请更换目标并重新确认") }
-            try anchor.validate()
-            let currentTarget = try inspect(initial.destination)
-            guard currentTarget.id == initial.destinationVolume.id else { throw CopyProblem.invalid("目标设备与原任务不一致，请重新定位") }
-            for selection in initial.manifest.selections {
-                let current = try inspect(selection.root)
-                guard initial.manifest.volumes.contains(where: { $0.id == current.id }), !current.id.hasPrefix("unverified-") else {
-                    throw CopyProblem.invalid("来源设备身份无法确认，请重新选择")
+            preparingJobs.insert(id)
+            if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在检查来源设备…"; emit() }
+            let active = jobs.filter { $0.state == .running }, inspectVolume = inspect
+            try await Task.detached {
+                try StartupPreparation.check(job: initial, activeJobs: active, inspect: inspectVolume, control: control) { stage in
+                    Task { await self.reportPreparation(id: id, stage: stage) }
                 }
+            }.value
+            preparingJobs.remove(id)
+            if let interruption = control.interruption {
+                try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
             }
-            let reserved = try Preflight.reservedBytes(jobs: jobs.filter { $0.state == .running }, volumeID: initial.destinationVolume.id, excluding: id)
-            let preflight = try Preflight(inspect: inspect).check(manifest: initial.manifest, destination: initial.destination, reservedBytes: reserved)
-            guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
             if let i = jobs.firstIndex(where: { $0.id == id }) {
-                jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
+                jobs[i].message = nil; jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
             }
             let engine = CopyEngine()
             var processedBytes: Int64 = 0, verifiedFiles = 0
@@ -287,19 +290,31 @@ public actor TransferQueue {
             }
             try finish(id: id, state: success ? .completed : .needsAttention)
         } catch {
-            try? finish(id: id, state: .needsAttention, message: error.localizedDescription)
+            if let interruption = control.interruption {
+                try? finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
+            }
+            try? failWithoutTargetWrites(id: id, message: error.localizedDescription)
         }
     }
-    private func finish(id: UUID, state: JobState, message: String? = nil) throws {
+    private func finish(id: UUID, state: JobState, message: String? = nil, writeReport: Bool = true) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[i].state = state; jobs[i].message = message
         if [.completed, .needsAttention, .cancelled].contains(state) { jobs[i].endedAt = Date() }
         try persist()
         if state == .completed { jobs[i].requiresReverification = false; try persist() }
-        if state == .completed || state == .needsAttention { try? regenerateReport(id: id) }
+        if writeReport && (state == .completed || state == .needsAttention) { try? regenerateReport(id: id) }
+    }
+    private func failWithoutTargetWrites(id: UUID, message: String) throws {
+        // Preparation failures happen before any target file exists; do not create report files there.
+        try finish(id: id, state: .needsAttention, message: message,
+                   writeReport: !(jobs.first(where: { $0.id == id })?.results.isEmpty ?? true))
     }
     private var lastProgressEmission: [UUID: Date] = [:]
     private var rateSamples: [UUID: TransferRateEstimator] = [:]
+    private func reportPreparation(id: UUID, stage: String) {
+        guard preparingJobs.contains(id), let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs[i].message = stage; emit()
+    }
     private func reportProgress(id: UUID, value: CopyProgress) {
         guard runners[id] != nil else { return }
         let measured = rateSamples[id, default: TransferRateEstimator()].measure(value, at: ProcessInfo.processInfo.systemUptime)
