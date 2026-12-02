@@ -5,6 +5,7 @@
 - 相关反馈：
   - [校验方式反馈](2026-11-18-verification-feedback.md)
   - [最近位置展示反馈](2026-11-18-recent-locations-feedback.md)
+  - [2026-12-03 追加反馈（仅记录）](2026-12-03-pending-feedback.md)
 
 ## 一、校验方式可选
 
