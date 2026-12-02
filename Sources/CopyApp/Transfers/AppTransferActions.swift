@@ -99,7 +99,7 @@ extension AppModel {
                 let candidates = try await TransferActions().prepareBatch(sources: sources, destination: destination, algorithm: algorithm)
                 guard token == preparationID, !Task.isCancelled else { return }
                 draft = candidates.first; additionalDrafts = Array(candidates.dropFirst()); await refreshDraftPreflight()
-            } catch { if token == preparationID { self.error = error.localizedDescription } }
+            } catch { if token == preparationID { self.error = FileErrorMessage.describe(error) } }
             if token == preparationID {
                 preparing = false; preparationTask = nil
                 if enqueueWhenReady {
@@ -151,7 +151,7 @@ extension AppModel {
         } catch {
             guard preflightID == token else { return }
             draftChecks = [:]
-            draftPreflight = .failure("空间与路径检查失败，请重试：\(error.localizedDescription)")
+            draftPreflight = .failure("空间与路径检查失败，请重试：\(FileErrorMessage.describe(error))")
         }
     }
     func recheckDraftSpace() {
@@ -217,7 +217,7 @@ extension AppModel {
                 await refreshDraftPreflight()
                 if token == preparationID { preparing = false; preparationTask = nil }
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = FileErrorMessage.describe(error) }
     }
     func changeDraftDestination(jobID: UUID? = nil) {
         guard draft != nil, !preparing, !acceptingDraft else { return }
@@ -245,8 +245,8 @@ extension AppModel {
                 draft = updated.first; additionalDrafts = Array(updated.dropFirst()); await refreshDraftPreflight()
             } catch {
                 if token == preparationID {
-                    self.error = error.localizedDescription
-                    self.draftPreflight = .failure("目标未更新，空间与路径检查没有完成：\(error.localizedDescription)")
+                    self.error = FileErrorMessage.describe(error)
+                    self.draftPreflight = .failure("目标未更新，空间与路径检查没有完成：\(FileErrorMessage.describe(error))")
                 }
             }
             if token == preparationID { preparing = false; preparationTask = nil }
@@ -266,7 +266,7 @@ extension AppModel {
                 }
                 draft = nil; additionalDrafts = []; draftChecks = [:]; draftPreflight = nil; queueExpanded = true
                 if start { startJobs(candidates.map(\.id)) }
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = FileErrorMessage.describe(error) }
         }
     }
     func startJobs(_ ids: [UUID]) {
@@ -276,7 +276,7 @@ extension AppModel {
         startingJobIDs.formUnion(fresh); sessionsStarted.formUnion(fresh); queueExpanded = true
         if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.requestPermission() }
         Task {
-            do { try await queue.start(ids: fresh) } catch { self.error = error.localizedDescription }
+            do { try await queue.start(ids: fresh) } catch { self.error = FileErrorMessage.describe(error) }
             // Apply every pause/cancel requested while start was still running; a slow store sync gives
             // the user several seconds to click, so one pass can lose a later click.
             while true {
@@ -289,7 +289,7 @@ extension AppModel {
                         pendingStartInterruptions[id] = nil; handled = true
                     } catch {
                         pendingStartInterruptions[id] = nil
-                        self.error = error.localizedDescription
+                        self.error = FileErrorMessage.describe(error)
                     }
                 }
                 if !handled { break }
@@ -333,7 +333,7 @@ extension AppModel {
                 try await queue.applyRescan(id: job.id, plan: plan)
                 guard preparationID == token, !Task.isCancelled else { return }
                 startJobs([job.id]); queueExpanded = true
-            } catch { if preparationID == token { self.error = "重新扫描未完成：\(error.localizedDescription)" } }
+            } catch { if preparationID == token { self.error = "重新扫描未完成：\(FileErrorMessage.describe(error))" } }
         }
     }
     func excludeProblem(job: TransferJob, entry: ManifestEntry) {
@@ -345,7 +345,7 @@ extension AppModel {
     }
     func perform(_ operation: @escaping (TransferQueue) async throws -> Void) {
         guard let queue else { return }
-        Task { do { try await operation(queue) } catch { self.error = error.localizedDescription } }
+        Task { do { try await operation(queue) } catch { self.error = FileErrorMessage.describe(error) } }
     }
     func reviewDestination(_ job: TransferJob) {
         guard beginDestinationReview(job) else { return }
@@ -358,6 +358,6 @@ extension AppModel {
         return true
     }
     func eject(_ url: URL) {
-        Task { do { try await VolumeActions.eject(url, jobs: snapshot.jobs) } catch { self.error = error.localizedDescription } }
+        Task { do { try await VolumeActions.eject(url, jobs: snapshot.jobs) } catch { self.error = FileErrorMessage.describe(error) } }
     }
 }

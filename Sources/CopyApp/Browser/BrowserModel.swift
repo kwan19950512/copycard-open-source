@@ -175,6 +175,11 @@ struct BrowserItem: Identifiable, Hashable {
         revealAfterRefresh = unique.sorted { $0.path < $1.path }
     }
     func cancelPendingReveal() { revealAfterRefresh = nil }
+    /// Refreshes the current folder and selects the given items once they appear.
+    func selectAfterRefresh(_ urls: [URL]) {
+        revealAfterRefresh = urls
+        refresh()
+    }
     func beginNewDrop() {
         cancelPendingReveal()
         revealedURL = nil

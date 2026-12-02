@@ -74,8 +74,10 @@ private struct TaskRow: View {
                     Button("开始拷贝") { app.startJobs([job.id]) }.buttonStyle(NavyActionStyle(primary: true))
                 } else if job.state == .running || job.state == .queued {
                     Button("暂停") { app.pauseJob(job.id) }.buttonStyle(NavyActionStyle())
-                } else if job.state == .needsAttention && !expanded {
-                    Button("查看问题") { expanded = true }.buttonStyle(NavyActionStyle())
+                } else if job.state == .paused || job.state == .needsAttention {
+                    Button("继续拷贝并校验") { app.startJobs([job.id]) }
+                        .buttonStyle(NavyActionStyle(primary: true))
+                        .disabled(app.preparing || app.acceptingDraft)
                 }
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }.buttonStyle(NavyActionStyle())
             }

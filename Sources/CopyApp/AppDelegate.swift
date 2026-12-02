@@ -33,7 +33,7 @@ import CopyCore
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let browser = AppModel.shared.registry.workspaces.first?.left else { return }
                 do { try browser.revealDroppedFolders([URL(fileURLWithPath: path)]) }
-                catch { AppModel.shared.error = error.localizedDescription }
+                catch { AppModel.shared.error = FileErrorMessage.describe(error) }
             }
         }
         // Developer-only, opt-in visual fixture. No API request or credential access.
@@ -66,9 +66,10 @@ import CopyCore
         Task {
             do { try await queue.closeSession(); sender.reply(toApplicationShouldTerminate: true) }
             catch {
-                app.error = error.localizedDescription
+                let description = FileErrorMessage.describe(error)
+                app.error = description
                 let alert = NSAlert(); alert.messageText = "无法安全退出"
-                alert.informativeText = "任务进度没有安全保存：\(error.localizedDescription)\n可以稍后再退出，或先暂停任务。"
+                alert.informativeText = "任务进度没有安全保存：\(description)\n可以稍后再退出，或先暂停任务。"
                 alert.runModal()
                 sender.reply(toApplicationShouldTerminate: false)
             }

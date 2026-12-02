@@ -25,9 +25,10 @@ struct WorkspaceView: View {
             if let error = app.error {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    ScrollView { Text(error).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                        .frame(maxHeight: 72)
-                    Button { app.error = nil } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).help("关闭提示")
+                    Text(error).font(.callout).lineLimit(4).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).help(error)
+                    Button { app.error = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
                 }
                 .padding(10)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
@@ -187,7 +188,7 @@ struct BrowserView: View {
         .onDrop(of: ["public.file-url"], isTargeted: $dropTargeted) { providers in
             browser.beginNewDrop()
             let revision = browser.interactionRevision
-            dropRequests.submit(providers, isValid: { browser.interactionRevision == revision }, apply: { try browser.revealDroppedFolders($0) }, fail: { app.error = $0.localizedDescription + "\n之前的文件选择已清除，请重新选择。" })
+            dropRequests.submit(providers, isValid: { browser.interactionRevision == revision }, apply: { try browser.revealDroppedFolders($0) }, fail: { app.error = FileErrorMessage.describe($0) + "\n之前的文件选择已清除，请重新选择。" })
             return true
         }
     }
@@ -202,7 +203,14 @@ struct BrowserView: View {
         if let error { app.error = error; browser.revealError = nil }
     }
     private func createFolder() {
-        NewFolderPrompt.present { name in
+        app.error = nil
+        let base = "新建文件夹"
+        var candidate = base
+        var index = 2
+        while FileManager.default.fileExists(atPath: browser.location.appendingPathComponent(candidate).path) {
+            candidate = "\(base) \(index)"; index += 1
+        }
+        NewFolderPrompt.present(defaultName: candidate) { name in
             guard let name else { return }
             do {
                 guard !name.isEmpty, !name.contains("/"), !name.contains("\0"), name != ".", name != ".." else {
@@ -210,22 +218,21 @@ struct BrowserView: View {
                 }
                 let url = browser.location.appendingPathComponent(name)
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-                // Select the new folder in place; navigating to the same parent would add a no-op back entry.
-                browser.refresh()
-                browser.select([url])
-                browser.revealedURL = url
+                browser.selectAfterRefresh([url])
             } catch { app.error = FileErrorMessage.describe(error) }
         }
     }
     private func chooseLocation() {
+        app.error = nil
         app.chooseFolder(message: "选择一个位置浏览；不会开始拷贝。", createDirectories: false) { url in
             guard let url else { return }
             do { try app.directoryAccess.recordSelection([url], confirmBuild: false) }
-            catch { app.error = "位置已选中，但未能保存访问记录：\(error.localizedDescription)" }
+            catch { app.error = "位置已选中，但未能保存访问记录：\(FileErrorMessage.describe(error))" }
             browser.navigate(url); app.remember(url)
         }
     }
     private func chooseDestination(currentFolder: Bool = false) {
+        app.error = nil
         let sources = currentFolder ? [browser.location] : Array(browser.selected)
         app.chooseFolder(message: "选择目标文件夹。随后会显示路径与容量预览。", createDirectories: true) { destination in
             guard let destination else { return }
@@ -257,7 +264,7 @@ private struct AIEntryButton: View {
                             return (manifest, try MetadataBuilder().build(manifest: manifest))
                         }.value
                         review = AIReviewModel(manifest: result.0, batches: result.1, configuration: configuration)
-                    } catch { app.error = error.localizedDescription }
+                    } catch { app.error = FileErrorMessage.describe(error) }
                 }
             } label: {
                 Label(preparing ? "准备目录信息…" : "智能整理", systemImage: "sparkles")

@@ -31,7 +31,7 @@ import CopyCore
             do {
                 let result = try await Task.detached { try Self.readChildren(url) }.value
                 children[url] = result
-            } catch { children[url] = []; errors[url] = error.localizedDescription }
+            } catch { children[url] = []; errors[url] = FileErrorMessage.describe(error) }
             loading.remove(url)
         }
     }
@@ -59,6 +59,7 @@ struct DirectoryTreeRow: View {
                     Image(systemName: tree.expanded.contains(url) ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 30).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("展开 / 收起目录，不切换当前文件夹")
+                    .accessibilityLabel(tree.expanded.contains(url) ? "收起目录" : "展开目录")
                 Button { browser.navigate(url); app.remember(url) } label: {
                     Label(name, systemImage: icon).lineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle())
