@@ -354,7 +354,7 @@ public actor TransferQueue {
                 if job.manifest.entries.allSatisfy({ job.results[$0.id]?.status.verified == true }) {
                     jobs[i].completedWithoutVerification = true
                     try persist()
-                    try finish(id: id, state: .completed, message: "已按上次记录直接完成，没有重新核对已复制文件；建议随后做快速复核或全量校验。", writeReport: false)
+                    try finish(id: id, state: .completed, message: nil, writeReport: false)
                 } else {
                     try finish(id: id, state: .needsAttention, message: "仍有未完成的文件，请继续处理。")
                 }

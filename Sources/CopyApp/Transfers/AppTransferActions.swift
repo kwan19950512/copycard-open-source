@@ -278,9 +278,9 @@ extension AppModel {
         guard let queue else { return }
         guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
         let alert = NSAlert()
-        alert.messageText = "不核对已复制文件，直接完成？"
-        alert.informativeText = "App 会相信上次的校验记录，只继续没完成的文件，不检查目标盘上已有文件是否还在。适合你确定电脑和硬盘一直没动过的情况；完成后建议再做一次「快速复核」或「全量校验」。"
-        alert.addButton(withTitle: "直接完成")
+        alert.messageText = "按上次记录完成？"
+        alert.informativeText = "第一次复制时已经逐个读回并完整校验过；这次只是不再重新核对目标盘上已有的文件，直接按记录完成。只有你怀疑硬盘被拔插或文件被改动过时，才需要之后再用「复核」做二次确认——它是可选的保险，不是必须步骤。"
+        alert.addButton(withTitle: "按记录完成")
         alert.addButton(withTitle: "返回")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { do { try await queue.finishOnly(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }

@@ -48,7 +48,6 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     }
     public var excludedCount: Int { excludedEntries?.count ?? 0 }
     public var completionLabel: String {
-        if completedWithoutVerification == true { return "拷贝已完成；尚未二次复核" }
         return excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
     }
     public mutating func excludeUnsupportedEntries() throws {

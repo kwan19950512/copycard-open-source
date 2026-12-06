@@ -61,8 +61,8 @@ private struct TaskRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Image(systemName: job.state == .completed ? (job.completedWithoutVerification == true ? "checkmark.circle" : "checkmark.circle.fill") : (job.state == .needsAttention ? "exclamationmark.triangle" : "doc.on.doc"))
-                    .foregroundStyle(job.state == .completed ? (job.completedWithoutVerification == true ? Color.orange : Color.green) : .accentColor)
+                Image(systemName: job.state == .completed ? "checkmark.circle.fill" : (job.state == .needsAttention ? "exclamationmark.triangle" : "doc.on.doc"))
+                    .foregroundStyle(job.state == .completed ? Color.green : .accentColor)
                 Text(job.state.label).fontWeight(.semibold)
                 Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes))").font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -77,7 +77,7 @@ private struct TaskRow: View {
                 } else if job.state == .paused || job.state == .needsAttention {
                     Menu {
                         Button("继续未完成文件（已完成文件只检查存在和大小）") { app.resumeJob(job, skipVerified: true) }
-                        Button("直接完成（不核对已完成文件，稍后复核）") { app.finishJobNow(job) }
+                        Button("按上次记录完成（不再核对待复核文件）") { app.finishJobNow(job) }
                         Button("重新完整校验全部文件") { app.resumeJob(job, skipVerified: false) }
                         Button("重新扫描并继续") { app.rescanAndContinue(job) }
                         if job.results.values.contains(where: { $0.status == .conflict }) {
@@ -93,6 +93,7 @@ private struct TaskRow: View {
                         Button("全量重新校验全部文件") { app.reverifyJob(job) }
                     } label: { Label("复核", systemImage: "checkmark.shield") }
                         .menuStyle(.borderlessButton).fixedSize()
+                        .help("可选：快速或全量二次复核；第一次复制已经完整校验")
                         .disabled(app.preparing || app.acceptingDraft)
                 }
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }.buttonStyle(NavyActionStyle())
@@ -117,8 +118,8 @@ private struct TaskRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             if job.state == .completed {
-                Label(job.completionLabel, systemImage: job.completedWithoutVerification == true ? "clock.badge.questionmark" : "checkmark.shield.fill")
-                    .font(.headline).foregroundStyle(job.completedWithoutVerification == true ? .orange : .green)
+                Label(job.completionLabel, systemImage: "checkmark.shield.fill")
+                    .font(.headline).foregroundStyle(.green)
                 if let date = job.lastQuickVerificationAt {
                     Text("最近快速复核：\(AppTime.minute(date))（只查存在和大小）").font(.caption).foregroundStyle(.secondary)
                 }
