@@ -75,6 +75,16 @@ import CopyCore
                     if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.update(value.jobs.filter { sessionsStarted.contains($0.id) }) }
                 }
             }
+            if Bundle.main.bundleIdentifier == "local.copycard.app",
+               UserDefaults.standard.object(forKey: "autoResumeInterrupted") as? Bool ?? true {
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    let interrupted = await queue.snapshot().jobs
+                        .filter { $0.state == .paused && $0.message == "等待手动继续" }
+                        .map(\.id)
+                    if !interrupted.isEmpty { self.startJobs(interrupted, skipVerified: true) }
+                }
+            }
         }
     }
     func installKeyboardCommands() {
@@ -111,6 +121,17 @@ import CopyCore
     func presentDirectoryAccess(in workspaceID: UUID? = nil) {
         directoryAccessWorkspaceID = workspaceID ?? controllers.first(where: { $0.value.window == NSApp.keyWindow })?.key ?? registry.workspaces.first?.id
         showDirectoryAccess = directoryAccessWorkspaceID != nil
+    }
+    /// Deletes only the app's hidden `.copycard-*.partial` files under a destination.
+    nonisolated static func temporaryFiles(in root: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsPackageDescendants]) else { return [] }
+        var result: [URL] = []
+        for case let url as URL in enumerator {
+            let name = url.lastPathComponent
+            guard name.hasPrefix(".copycard-"), name.hasSuffix(".partial") else { continue }
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { result.append(url) }
+        }
+        return result
     }
     private func show(_ workspace: WorkspaceModel) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),

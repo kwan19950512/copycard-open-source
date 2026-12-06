@@ -19,6 +19,7 @@ struct FileListBrowser: View {
     @State private var sortOrder = [KeyPathComparator(\BrowserItem.name)]
     var body: some View {
         let pendingPaths = app.pendingCopyPaths
+        let dayTints = DayTintPalette(items: browser.items)
         ScrollViewReader { proxy in
             Table(browser.items, selection: Binding(get: { browser.selected }, set: { browser.select($0) }), sortOrder: $sortOrder) {
                 TableColumn("名称", value: \.name) { item in
@@ -26,14 +27,27 @@ struct FileListBrowser: View {
                         Image(nsImage: SystemFileIcon.image(for: item)).resizable().scaledToFit().frame(width: 22, height: 22)
                         Text(item.name).lineLimit(1)
                         if pendingPaths.contains(item.url.standardizedFileURL.path) { PendingCopyBadge() }
-                    }
+                    }.frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
                 }.width(min: 140, ideal: 200)
-                TableColumn("大小", value: \.sortSize) { item in Text(item.sizeFailed ? "无法统计" : bytesLabel(item.measuredBytes)).foregroundStyle(.secondary) }.width(min: 70, ideal: 80)
-                TableColumn("类型", value: \.kind) { item in Text(item.kind).lineLimit(1).foregroundStyle(.secondary) }.width(min: 60, ideal: 80)
-                TableColumn("修改日期", value: \.sortModified) { item in Text(item.modified.map(AppTime.minute) ?? "—").foregroundStyle(.secondary) }.width(min: 110, ideal: 125)
-                TableColumn("添加日期", value: \.sortAdded) { item in Text(item.added.map(AppTime.minute) ?? "—").foregroundStyle(.secondary) }.width(min: 110, ideal: 125)
+                TableColumn("大小", value: \.sortSize) { item in
+                    Text(item.sizeFailed ? "无法统计" : bytesLabel(item.measuredBytes)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
+                }.width(min: 70, ideal: 80)
+                TableColumn("类型", value: \.kind) { item in
+                    Text(item.kind).lineLimit(1).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
+                }.width(min: 60, ideal: 80)
+                TableColumn("修改日期", value: \.sortModified) { item in
+                    Text(item.modified.map(AppTime.minute) ?? "—").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
+                }.width(min: 110, ideal: 125)
+                TableColumn("添加日期", value: \.sortAdded) { item in
+                    Text(item.added.map(AppTime.minute) ?? "—").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
+                }.width(min: 110, ideal: 125)
             }
             .scrollContentBackground(.hidden)
+            .help("列表底色按修改日期分组：同一天的文件颜色相同，仅在有多个日期时显示")
             .background(Color(red: 0.035, green: 0.055, blue: 0.09))
             .contextMenu(forSelectionType: URL.self) { urls in
                 if urls.isEmpty {
@@ -75,5 +89,29 @@ struct FileListBrowser: View {
         case .added: sortOrder = [KeyPathComparator(\BrowserItem.sortAdded, order: order)]
         case .modified: sortOrder = [KeyPathComparator(\BrowserItem.sortModified, order: order)]
         }
+    }
+}
+
+/// Very light row tints so files from different shooting days are distinguishable in the list view.
+/// Only active when the folder actually mixes days, so single-day cards look unchanged.
+private struct DayTintPalette {
+    private var byDay: [Date: Color] = [:]
+    private let active: Bool
+    init(items: [BrowserItem]) {
+        let calendar = Calendar.current
+        let days = Set(items.compactMap { $0.modified ?? $0.added }.map { calendar.startOfDay(for: $0) }).sorted()
+        let palette: [Color] = [
+            Color(red: 0.36, green: 0.62, blue: 0.98),
+            Color(red: 0.98, green: 0.68, blue: 0.38),
+            Color(red: 0.66, green: 0.54, blue: 0.94),
+            Color(red: 0.38, green: 0.80, blue: 0.72),
+            Color(red: 0.93, green: 0.55, blue: 0.66)
+        ]
+        for (index, day) in days.enumerated() { byDay[day] = palette[index % palette.count] }
+        active = days.count > 1
+    }
+    func fill(for item: BrowserItem) -> Color {
+        guard active, let date = item.modified ?? item.added else { return .clear }
+        return (byDay[Calendar.current.startOfDay(for: date)] ?? .clear).opacity(0.08)
     }
 }

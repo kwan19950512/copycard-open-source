@@ -125,7 +125,7 @@ public struct CopyEngine {
                     let free = try availableSpace(destination)
                     let reserve = max(Int64(67_108_864), entry.size / 100)
                     guard free >= reserve + 1_048_576 else {
-                        throw SpaceInterrupted(message: "目标即时空间不足，已暂停。可用 \(free) 字节，安全余量 \(reserve) 字节；当前文件尚余 \(max(0, entry.size - copied)) 字节。已完成文件和临时文件保留，释放空间后手动继续。")
+                        throw SpaceInterrupted(message: "目标可用空间不足，已暂停。可用 \(Self.bytesText(free))，安全余量 \(Self.bytesText(reserve))；当前文件尚余 \(Self.bytesText(max(0, entry.size - copied)))。已完成文件和临时文件保留，释放空间后手动继续。")
                     }
                     nextSpaceCheck = Date().addingTimeInterval(0.5)
                 }
@@ -195,6 +195,9 @@ public struct CopyEngine {
             }
             return hasher.finalize()
         }
+    }
+    public static func bytesText(_ value: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
     }
     private struct Interrupted: Error { var status: FileCopyStatus }
     private struct SpaceInterrupted: Error { var message: String }

@@ -28,9 +28,15 @@ struct TransferRateEstimator {
         let elapsed = time - baseline.time
         if elapsed >= 5, speed > 0, time - (lastEstimateTime ?? -.infinity) >= 3 {
             var raw = max(0, value.jobWorkTotal - value.jobWorkCompleted) / speed
-            if let first = samples.first, let last = samples.last, last.files > first.files, time > first.time, value.totalFiles > value.verifiedFiles {
+            // Use the file-count term only late in the job, when the remaining average file is small.
+            // Taking it from the first few large files made estimates like 44 hours for a 16-hour job.
+            let remainingFiles = max(0, value.totalFiles - value.verifiedFiles)
+            let remainingData = max(0, value.jobWorkTotal - value.jobWorkCompleted) / 2
+            let averageRemainingFile = remainingFiles > 0 ? remainingData / Double(remainingFiles) : 0
+            if elapsed >= 30, value.verifiedFiles >= 30, remainingFiles > 0, averageRemainingFile < 8 * 1024 * 1024,
+               let first = samples.first, let last = samples.last, last.files > first.files, time > first.time {
                 let filesPerSecond = Double(last.files - first.files) / (time - first.time)
-                raw = max(raw, Double(value.totalFiles - value.verifiedFiles) / filesPerSecond)
+                raw = max(raw, Double(remainingFiles) / filesPerSecond)
             }
             if let previous = estimate, let previousTime = lastEstimateTime {
                 let weight = 1 - exp(-(time - previousTime) / 15)

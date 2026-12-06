@@ -8,6 +8,7 @@ struct AISettingsView: View {
     @AppStorage("concurrencyLimit") private var limit = 2
     @AppStorage("allowSharedDevice") private var sharedDevice = false
     @AppStorage("showRecentLocations") private var showRecentLocations = false
+    @AppStorage("autoResumeInterrupted") private var autoResume = true
     var body: some View {
         Form {
             Section("拷贝与校验") {
@@ -20,6 +21,8 @@ struct AISettingsView: View {
                 Toggle("允许同一物理设备同时执行多项任务（高级）", isOn: $sharedDevice)
                 Text("默认让共用设备的任务排队；强制并行可能降低速度。").font(.caption).foregroundStyle(.secondary)
                 Toggle("完成和异常通知播放声音", isOn: $sound)
+                Toggle("App 重启后自动继续被中断的任务", isOn: $autoResume)
+                Text("只针对上次退出时仍在运行的任务；继续时会重新校验已复制文件。手动暂停的任务不会自动继续。").font(.caption).foregroundStyle(.secondary)
             }
             Section("智能整理 · 每位用户使用自己的 API") {
                 TextField("HTTPS 完整地址（含 /chat/completions）", text: $model.endpoint)

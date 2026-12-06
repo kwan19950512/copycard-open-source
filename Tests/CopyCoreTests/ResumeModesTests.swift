@@ -1,0 +1,111 @@
+import XCTest
+@testable import CopyCore
+
+final class ResumeModesTests: XCTestCase {
+    private func queue(_ fs: TestFiles, id: String = "test-volume") throws -> TransferQueue {
+        try TransferQueue(store: JobStore(directory: fs.root.appendingPathComponent("state")), inspect: { _ in testVolume(fs, id: id) })
+    }
+    private func finished(_ queue: TransferQueue, id: UUID) async throws -> TransferJob {
+        for _ in 0..<400 {
+            if let job = await queue.snapshot().jobs.first(where: { $0.id == id }), job.state != .running && job.state != .queued { return job }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw CopyProblem.invalid("测试任务未在时限内完成")
+    }
+
+    func testMetadataConflictDoesNotBlockCompletion() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let root = try fs.directory("source/dir")
+        try fs.file("source/dir/keep.mp4", Data("media".utf8))
+        try fs.file("source/dir/.DS_Store", Data("source-meta".utf8))
+        var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+        manifest.volumes = [testVolume(fs, devices: ["reader"])]
+        let job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        try fs.file("target/dir/.DS_Store", Data("target-meta".utf8))
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        XCTAssertEqual(done.excludedCount, 1, "macOS metadata conflict is recorded as excluded, not a failed task")
+        XCTAssertEqual(try Data(contentsOf: done.destination.appendingPathComponent("dir/.DS_Store")), Data("target-meta".utf8))
+        try await q.closeSession()
+    }
+
+    private func preparedQuickResume(_ fs: TestFiles, q: TransferQueue) async throws -> (TransferJob, URL) {
+        let job = try testJob(fs)
+        let entry = try XCTUnwrap(job.manifest.entries.first(where: { $0.kind == .file }))
+        let target = job.destination.appendingPathComponent(entry.relativePath)
+        try fs.file("target/a/" + entry.relativePath, Data("BBB".utf8))
+        var seeded = job
+        seeded.results[entry.id] = FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: "seed")
+        try await q.enqueue(seeded); try await q.pause(id: seeded.id)
+        return (seeded, target)
+    }
+
+    func testQuickResumeSkipsVerifiedFilesWithoutReadingThem() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let (job, target) = try await preparedQuickResume(fs, q: q)
+        try await q.start(ids: [job.id], skipVerified: true)
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        // Source "abc" and target "BBB" differ, but quick resume only checks existence and size.
+        XCTAssertEqual(try Data(contentsOf: target), Data("BBB".utf8))
+        try await q.closeSession()
+    }
+
+    func testFullResumeReverifiesAndSurfacesConflict() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let (job, _) = try await preparedQuickResume(fs, q: q)
+        try await q.start(ids: [job.id], skipVerified: false)
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .needsAttention)
+        XCTAssertEqual(done.results.values.first?.status, .conflict)
+        try await q.closeSession()
+    }
+
+    func testReverifyCompletedTaskDetectsChangedTargetAndAppendsReport() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let completed = try await finished(q, id: job.id)
+        XCTAssertEqual(completed.state, .completed)
+        let entry = try XCTUnwrap(completed.manifest.entries.first(where: { $0.kind == .file }))
+        let target = completed.destination.appendingPathComponent(entry.relativePath)
+        try Data("changed".utf8).write(to: target)
+        try await q.reverify(id: job.id)
+        let reverified = try await finished(q, id: job.id)
+        XCTAssertEqual(reverified.state, .needsAttention)
+        XCTAssertEqual(reverified.results[entry.id]?.status, .conflict)
+        let reports = try FileManager.default.contentsOfDirectory(atPath: completed.destination.appendingPathComponent("拷贝校验报告").path)
+            .filter { $0.hasSuffix(".txt") }
+        XCTAssertEqual(reports.count, 2, "re-verification must append a new report instead of overwriting the first")
+        try await q.closeSession()
+    }
+
+    func testAlgorithmCanOnlyChangeBeforeStart() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try await q.enqueue(job)
+        try await q.setAlgorithm(id: job.id, algorithm: .md5)
+        let snapshot = await q.snapshot()
+        XCTAssertEqual(snapshot.jobs.first?.algorithm, .md5)
+        try await q.start(ids: [job.id])
+        _ = try await finished(q, id: job.id)
+        do { try await q.setAlgorithm(id: job.id, algorithm: .xxh64); XCTFail("started task must reject algorithm change") } catch {}
+        try await q.closeSession()
+    }
+
+    func testResolveConflictsCompletesAndKeepsTarget() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try fs.file("target/a/a", Data("target-different".utf8))
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let conflicted = try await finished(q, id: job.id)
+        XCTAssertEqual(conflicted.state, .needsAttention)
+        try await q.resolveConflicts(id: job.id)
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        XCTAssertEqual(done.excludedCount, 1)
+        XCTAssertEqual(try Data(contentsOf: done.destination.appendingPathComponent("a")), Data("target-different".utf8))
+        try await q.closeSession()
+    }
+}

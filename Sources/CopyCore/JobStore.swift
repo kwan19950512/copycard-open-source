@@ -55,7 +55,9 @@ public struct JobStore {
     }
     public func save(_ jobs: [TransferJob]) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Compact encoding: the task store can grow past 100 MB; pretty printing and sorted keys add
+        // a large CPU/memory spike on every checkpoint without helping recovery.
+        let encoder = JSONEncoder(); encoder.outputFormatting = []
         let bytes = try encoder.encode(Envelope(jobs: jobs))
         try writeDurably(bytes, to: directory.appendingPathComponent("jobs.json"))
     }

@@ -75,8 +75,23 @@ private struct TaskRow: View {
                 } else if job.state == .running || job.state == .queued {
                     Button("暂停") { app.pauseJob(job.id) }.buttonStyle(NavyActionStyle())
                 } else if job.state == .paused || job.state == .needsAttention {
-                    Button("继续拷贝并校验") { app.startJobs([job.id]) }
-                        .buttonStyle(NavyActionStyle(primary: true))
+                    Menu {
+                        Button("继续未完成文件（已完成文件只检查存在和大小）") { app.resumeJob(job, skipVerified: true) }
+                        Button("重新完整校验全部文件") { app.resumeJob(job, skipVerified: false) }
+                        Button("重新扫描并继续…") { app.rescanAndContinue(job) }
+                        if job.results.values.contains(where: { $0.status == .conflict }) {
+                            Divider()
+                            Button("忽略同名冲突并完成…") { app.resolveConflicts(job) }
+                        }
+                    } label: { Label("继续…", systemImage: "play.fill") }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .disabled(app.preparing || app.acceptingDraft)
+                } else if job.state == .completed {
+                    Menu {
+                        Button("重新完整校验全部文件…") { app.reverifyJob(job) }
+                        Button("清理遗留临时文件…") { app.cleanTemporaryFiles(job) }
+                    } label: { Label("重新校验…", systemImage: "checkmark.shield") }
+                        .menuStyle(.borderlessButton).fixedSize()
                         .disabled(app.preparing || app.acceptingDraft)
                 }
                 Button(expanded ? "收起" : "详情") { expanded.toggle() }.buttonStyle(NavyActionStyle())
@@ -109,13 +124,15 @@ private struct TaskRow: View {
             }
             if job.state == .running, progress == nil, let message = job.message, message.hasPrefix("正在检查") {
                 HStack { ProgressView().controlSize(.small); Text(message).font(.callout) }
-            } else if let message = job.message { Text(message).font(.caption).foregroundStyle(.orange) }
+            } else if let message = job.message {
+                Text(message).font(.caption).foregroundStyle(job.state == .completed ? .green : .orange)
+            }
             let timeWarnings = job.results.values.filter { job.confirmedResult(for: $0.entryID)?.status == .existingVerified && job.confirmedResult(for: $0.entryID)?.message != nil }.count
             if timeWarnings > 0 {
                 Text("\(timeWarnings) 个已有文件内容一致，但创建/修改时间不同或无法核实；未修改已有时间。详情和报告列出文件。")
                     .font(.caption).foregroundStyle(.orange)
             }
-            if job.state == .needsAttention || job.state == .paused || job.state == .cancelled {
+            if job.state == .cancelled {
                 Button("重新扫描并继续…") { app.rescanAndContinue(job) }.disabled(app.preparing || app.acceptingDraft)
             }
             if job.state == .pending {
@@ -132,6 +149,16 @@ private struct TaskRow: View {
                 let problem = files.filter { entry in job.confirmedResult(for: entry.id).map { !$0.status.verified } ?? false }.count
                 let notProcessed = files.filter { job.confirmedResult(for: $0.id) == nil }.count
                 Text("新增并校验 \(added) · 已有文件校验 \(existing) · 待处理 \(problem) · 尚未处理 \(notProcessed) · 明确排除 \(job.excludedCount)").font(.caption)
+                if job.state == .pending {
+                    HStack(spacing: 8) {
+                        Text("校验算法").font(.caption)
+                        Picker("", selection: Binding(get: { job.algorithm }, set: { app.setJobAlgorithm(job, $0) })) {
+                            Text("XXH64BE").tag(HashAlgorithm.xxh64)
+                            Text("MD5").tag(HashAlgorithm.md5)
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                        Text("开始在复制前还可以切换").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 ConflictView(job: job, app: app)
                 ForEach(job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status == .existingVerified && job.confirmedResult(for: $0.id)?.message != nil }) { entry in
                     Text("\(entry.relativePath)：\(job.results[entry.id]?.message ?? "")")
@@ -160,6 +187,9 @@ private struct TaskRow: View {
                 Button("在访达打开目标文件夹") { NSWorkspace.shared.open(job.destination) }
                 Button("清除任务（仅记录）") { app.perform { try await $0.clearTask(id: job.id) } }
                     .disabled(job.state == .running || job.state == .queued)
+                if job.state != .running && job.state != .queued {
+                    Button("清理本任务遗留的临时文件…") { app.cleanTemporaryFiles(job) }
+                }
                 if let report = job.reportPaths.first { Button("查看报告") { NSWorkspace.shared.open(report) } }
                 Button("补存报告") { app.perform { try await $0.regenerateReport(id: job.id) } }.disabled(job.state == .running)
                 if job.state != .running && job.state != .completed { Button("更换整批目标…") { app.reviewDestination(job) } }

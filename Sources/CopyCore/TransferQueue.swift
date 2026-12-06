@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public actor TransferQueue {
     private var jobs: [TransferJob]
@@ -14,6 +15,8 @@ public actor TransferQueue {
     private var maximumConcurrent = 2
     private var allowSharedDevice = false
     private var preparingJobs = Set<UUID>()
+    private enum RunMode { case copy, skipVerified, verifyOnly }
+    private var runModes: [UUID: RunMode] = [:]
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
         self.store = store; self.inspect = inspect; self.storeLock = try store.acquireLock(); jobs = try store.load()
         if try store.beginSession() {
@@ -90,13 +93,60 @@ public actor TransferQueue {
             guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
         }
     }
-    public func start(ids: [UUID]) throws {
+    public func start(ids: [UUID], skipVerified: Bool = false) throws {
         guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
         let batch = UUID()
         for i in jobs.indices where ids.contains(jobs[i].id) && runners[jobs[i].id] == nil && jobs[i].state != .completed {
             jobs[i].state = .queued; jobs[i].batchID = batch; jobs[i].message = nil; jobs[i].endedAt = nil
+            runModes[jobs[i].id] = skipVerified ? .skipVerified : .copy
         }
         try persist(); pump()
+    }
+    /// Re-reads both source and target for every file of a finished task and appends a new report.
+    public func reverify(id: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil,
+              [.completed, .needsAttention, .paused, .cancelled].contains(jobs[i].state) else {
+            throw CopyProblem.invalid("当前状态不能重新校验，请先停止任务")
+        }
+        jobs[i].state = .queued; jobs[i].batchID = UUID(); jobs[i].message = "准备重新校验…"; jobs[i].endedAt = nil
+        runModes[id] = .verifyOnly
+        try persist(); pump()
+    }
+    /// Task-level algorithm choice is allowed only before the first byte is written.
+    public func setAlgorithm(id: UUID, algorithm: HashAlgorithm) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil, jobs[i].state == .pending else {
+            throw CopyProblem.invalid("只能在任务开始前选择校验算法")
+        }
+        jobs[i].algorithm = algorithm; try persist()
+    }
+    /// Explicitly accept same-name files that differ and complete the task; original target files stay untouched.
+    public func resolveConflicts(id: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil,
+              [.needsAttention, .paused, .cancelled].contains(jobs[i].state) else {
+            throw CopyProblem.invalid("请先停止任务，再忽略同名冲突")
+        }
+        let conflicts = jobs[i].manifest.entries.filter { jobs[i].results[$0.id]?.status == .conflict }
+        guard !conflicts.isEmpty else { throw CopyProblem.invalid("没有需要忽略的同名冲突") }
+        let unresolved = jobs[i].manifest.entries.filter { entry in
+            guard let result = jobs[i].results[entry.id] else { return true }
+            return !result.status.verified && result.status != .conflict
+        }
+        guard unresolved.isEmpty else { throw CopyProblem.invalid("还有其他未完成或未校验的文件，请先继续处理") }
+        var excluded = jobs[i].excludedEntries ?? []
+        for var entry in conflicts {
+            entry.unsupportedReason = "你确认忽略同名冲突；目标原文件已保留，未复制、未校验"
+            excluded.append(entry)
+        }
+        jobs[i].excludedEntries = excluded
+        jobs[i].manifest.entries.removeAll { entry in conflicts.contains { $0.id == entry.id } }
+        jobs[i].state = .completed
+        jobs[i].message = "已忽略 \(conflicts.count) 个同名冲突；其余文件校验通过，目标原文件已保留。"
+        jobs[i].endedAt = Date(); jobs[i].requiresReverification = false
+        try persist()
+        try? regenerateReport(id: id)
     }
     public func pause(id: UUID) throws {
         if let control = controls[id] { control.pause() }
@@ -216,19 +266,29 @@ public actor TransferQueue {
             // The queued state is already durable; running jobs are persisted again before any file write.
             // After an interruption both states restore as paused, so a second full-store sync here adds no recovery value.
             emit()
-            runners[id] = Task { await self.run(id: id, control: control) }
+            let mode = runModes[id] ?? .copy
+            runners[id] = Task { await self.run(id: id, control: control, mode: mode) }
         }
     }
-    private func run(id: UUID, control: TransferControl) async {
-        defer { preparingJobs.remove(id); runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; emit(); pump() }
+    private func run(id: UUID, control: TransferControl, mode: RunMode) async {
+        defer { preparingJobs.remove(id); runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; runModes[id] = nil; emit(); pump() }
         guard let initial = jobs.first(where: { $0.id == id }) else { return }
         do {
             preparingJobs.insert(id)
-            if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在检查来源设备…"; emit() }
+            if let i = jobs.firstIndex(where: { $0.id == id }) {
+                jobs[i].message = mode == .verifyOnly ? "正在检查来源与目标设备…" : "正在检查来源设备…"; emit()
+            }
             let active = jobs.filter { $0.state == .running }, inspectVolume = inspect
             try await Task.detached {
-                try StartupPreparation.check(job: initial, activeJobs: active, inspect: inspectVolume, control: control) { stage in
-                    Task { await self.reportPreparation(id: id, stage: stage) }
+                switch mode {
+                case .verifyOnly:
+                    try StartupPreparation.validateIdentity(job: initial, inspect: inspectVolume, control: control) { stage in
+                        Task { await self.reportPreparation(id: id, stage: stage) }
+                    }
+                default:
+                    try StartupPreparation.check(job: initial, activeJobs: active, inspect: inspectVolume, control: control) { stage in
+                        Task { await self.reportPreparation(id: id, stage: stage) }
+                    }
                 }
             }.value
             preparingJobs.remove(id)
@@ -236,7 +296,8 @@ public actor TransferQueue {
                 try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
             }
             if let i = jobs.firstIndex(where: { $0.id == id }) {
-                jobs[i].message = nil; jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
+                jobs[i].message = mode == .verifyOnly ? "正在重新校验…" : nil
+                jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
             }
             let engine = CopyEngine()
             var processedBytes: Int64 = 0, verifiedFiles = 0
@@ -246,10 +307,42 @@ public actor TransferQueue {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
                 }
                 try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
+                // Fast resume: trust a previously verified entry but still require the target object to exist
+                // with the same size. The UI labels this as a quick check, not a full read-back verification.
+                if mode == .skipVerified, let previous = initial.results[entry.id], previous.status.verified,
+                   Self.quickTargetMatches(entry, destination: initial.destination) {
+                    if let i = jobs.firstIndex(where: { $0.id == id }) {
+                        jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: previous.status, digest: previous.digest, message: previous.message)
+                    }
+                    processedBytes += entry.size
+                    if entry.kind == .file { verifiedFiles += 1 }
+                    let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
+                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                    reportProgress(id: id, value: value)
+                    if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime) { try persist() }
+                    continue
+                }
                 let processedBefore = processedBytes, verifiedBefore = verifiedFiles
-                let result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: initial.results[entry.id]?.temporaryName) { value in
-                    let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
-                    Task { self.reportProgress(id: id, value: combined) }
+                let result: FileCopyResult
+                if mode == .verifyOnly {
+                    if entry.kind == .directory {
+                        let sourceOK = (try? FileFingerprint.read(entry.sourceURL).1) == entry.fingerprint
+                        result = sourceOK && Self.quickTargetMatches(entry, destination: initial.destination)
+                            ? FileCopyResult(entryID: entry.id, status: .directoryCreated)
+                            : FileCopyResult(entryID: entry.id, status: .failed, message: "重新校验时目标文件夹不存在或来源目录已变化")
+                    } else if !Self.targetFileExists(entry, destination: initial.destination) {
+                        result = FileCopyResult(entryID: entry.id, status: .failed, message: "重新校验时目标文件不存在")
+                    } else {
+                        result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: nil) { value in
+                            let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                            Task { self.reportProgress(id: id, value: combined) }
+                        }
+                    }
+                } else {
+                    result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: initial.results[entry.id]?.temporaryName) { value in
+                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                        Task { self.reportProgress(id: id, value: combined) }
+                    }
                 }
                 processedBytes += entry.size
                 if entry.kind == .file && result.status.verified { verifiedFiles += 1 }
@@ -268,16 +361,37 @@ public actor TransferQueue {
                 }
                 // Device loss/space failure ends this job; other independent jobs continue.
                 if result.status == .failed {
+                    if mode == .verifyOnly { continue }
                     try finish(id: id, state: .needsAttention, message: result.message); return
                 }
             }
+            // macOS metadata (for example .DS_Store) often differs between source and target; it must not
+            // block an otherwise complete task. Keep target files untouched and record them as excluded.
+            if let i = jobs.firstIndex(where: { $0.id == id }) {
+                var job = jobs[i]
+                let unresolved = job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status.verified != true }
+                let conflicts = unresolved.filter { job.confirmedResult(for: $0.id)?.status == .conflict }
+                if !conflicts.isEmpty, conflicts.count == unresolved.count,
+                   conflicts.allSatisfy({ Self.isMacMetadata($0.relativePath) }) {
+                    var excluded = job.excludedEntries ?? []
+                    for var entry in conflicts {
+                        entry.unsupportedReason = "macOS 系统元数据（如 .DS_Store）同名内容不同，已保留目标原文件；未复制、未校验"
+                        excluded.append(entry)
+                    }
+                    job.excludedEntries = excluded
+                    job.manifest.entries.removeAll { entry in conflicts.contains { $0.id == entry.id } }
+                    jobs[i] = job
+                    try persist()
+                }
+            }
             guard let job = jobs.first(where: { $0.id == id }) else { return }
-            let success = job.manifest.entries.allSatisfy { job.confirmedResult(for: $0.id)?.status.verified == true }
+            let unverified = job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status.verified != true }
+            let success = unverified.isEmpty
             if success && job.excludedCount > 0 && job.manifest.fileCount == 0 {
-                try finish(id: id, state: .needsAttention, message: "没有文件通过校验；\(job.excludedCount) 项已明确排除，未复制、未校验。")
+                try finish(id: id, state: .needsAttention, message: "没有文件通过校验；\(job.excludedCount) 项未复制、未校验。")
                 return
             }
-            if success {
+            if success && mode != .verifyOnly {
                 if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在复查来源是否新增、删除或变化…"; emit() }
                 let current = try await Task.detached { try ManifestBuilder().build(job.manifest.selections) }.value
                 if let interruption = control.interruption {
@@ -288,13 +402,43 @@ public actor TransferQueue {
                     return
                 }
             }
-            try finish(id: id, state: success ? .completed : .needsAttention)
+            let message: String?
+            if success {
+                message = mode == .verifyOnly ? "重新校验完成：全部文件与来源一致；新报告已生成" : nil
+            } else {
+                let failed = unverified.filter { job.confirmedResult(for: $0.id)?.status != .conflict }.count
+                let conflicts = unverified.count - failed
+                message = "\(mode == .verifyOnly ? "重新校验未通过" : "部分文件未通过校验")：\(failed) 个不一致或缺失，\(conflicts) 个同名冲突未覆盖。目标原文件未被删除。"
+            }
+            try finish(id: id, state: success ? .completed : .needsAttention, message: message)
         } catch {
             if let interruption = control.interruption {
                 try? finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
             }
             try? failWithoutTargetWrites(id: id, message: error.localizedDescription)
         }
+    }
+    private static func relativeTarget(_ entry: ManifestEntry, destination: URL) -> URL {
+        destination.appendingPathComponent(entry.relativePath)
+    }
+    private static func quickTargetMatches(_ entry: ManifestEntry, destination: URL) -> Bool {
+        var info = stat()
+        guard lstat(relativeTarget(entry, destination: destination).path, &info) == 0 else { return false }
+        switch entry.kind {
+        case .file: return info.st_mode & S_IFMT == S_IFREG && info.st_size == entry.fingerprint.size
+        case .directory: return info.st_mode & S_IFMT == S_IFDIR
+        case .unsupported: return false
+        }
+    }
+    private static func targetFileExists(_ entry: ManifestEntry, destination: URL) -> Bool {
+        var info = stat()
+        guard lstat(relativeTarget(entry, destination: destination).path, &info) == 0 else { return false }
+        return info.st_mode & S_IFMT == S_IFREG
+    }
+    static func isMacMetadata(_ relativePath: String) -> Bool {
+        let name = relativePath.split(separator: "/").last.map(String.init) ?? relativePath
+        if name == ".DS_Store" || name.hasPrefix("._") { return true }
+        return [".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100"].contains(name)
     }
     private func finish(id: UUID, state: JobState, message: String? = nil, writeReport: Bool = true) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
@@ -330,7 +474,7 @@ struct ProgressCheckpoint {
     private var lastSave = ProcessInfo.processInfo.systemUptime
     mutating func shouldSave(now: TimeInterval, urgent: Bool = false) -> Bool {
         items += 1
-        guard urgent || items >= 32 || now - lastSave >= 2 else { return false }
+        guard urgent || items >= 64 || now - lastSave >= 5 else { return false }
         items = 0; lastSave = now; return true
     }
 }

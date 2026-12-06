@@ -73,7 +73,11 @@ struct DirectoryTreeRow: View {
                 }
             if tree.expanded.contains(url) {
                 if tree.loading.contains(url) { ProgressView().controlSize(.mini).padding(.leading, CGFloat(depth + 1) * 13 + 20) }
-                if let error = tree.errors[url] { Text(error).font(.caption2).foregroundStyle(.secondary).padding(.leading, 20).help(error) }
+                if let error = tree.errors[url] {
+                    Text("无法读取：\(error)").font(.caption2).foregroundStyle(.orange).padding(.leading, 20).help(error)
+                } else if let children = tree.children[url], children.isEmpty {
+                    Text("没有子文件夹").font(.caption2).foregroundStyle(.secondary).padding(.leading, 20)
+                }
             }
         }
     }

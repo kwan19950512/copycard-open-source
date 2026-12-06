@@ -25,7 +25,11 @@ struct TransferPreview: View {
             }.frame(height: app.draftJobs.count == 1 ? 100 : min(170, CGFloat(app.draftJobs.count) * 75))
             HStack {
                 Text("\(app.draftJobs.reduce(0) { $0 + $1.manifest.fileCount }) 个文件 · \(bytesLabel(app.draftJobs.reduce(Int64(0)) { $0 + $1.manifest.totalBytes }))").bold()
-                Text(job.algorithm == .xxh64 ? "XXH64BE · 完整校验" : "MD5 · 完整校验").foregroundStyle(.secondary)
+                Picker("", selection: Binding(get: { job.algorithm }, set: { app.setDraftAlgorithm($0) })) {
+                    Text("XXH64BE · 完整校验").tag(HashAlgorithm.xxh64)
+                    Text("MD5 · 完整校验").tag(HashAlgorithm.md5)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("加入队列前可以切换校验算法")
                 Spacer()
                 Button("更换目标…") { app.changeDraftDestination() }.disabled(app.preparing || app.acceptingDraft)
             }.font(.callout)

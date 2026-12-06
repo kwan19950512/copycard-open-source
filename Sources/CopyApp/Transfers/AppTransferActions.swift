@@ -269,14 +269,60 @@ extension AppModel {
             } catch { self.error = FileErrorMessage.describe(error) }
         }
     }
-    func startJobs(_ ids: [UUID]) {
+    func resumeJob(_ job: TransferJob, skipVerified: Bool) {
+        guard let queue else { return }
+        guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
+        Task { do { try await queue.start(ids: [job.id], skipVerified: skipVerified) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func reverifyJob(_ job: TransferJob) {
+        guard let queue else { return }
+        guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
+        Task { do { try await queue.reverify(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func setJobAlgorithm(_ job: TransferJob, _ algorithm: HashAlgorithm) {
+        guard let queue else { return }
+        Task { do { try await queue.setAlgorithm(id: job.id, algorithm: algorithm) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func setDraftAlgorithm(_ algorithm: HashAlgorithm) {
+        guard draft != nil, !acceptingDraft else { return }
+        draft?.algorithm = algorithm
+        for index in additionalDrafts.indices { additionalDrafts[index].algorithm = algorithm }
+    }
+    func resolveConflicts(_ job: TransferJob) {
+        guard let queue, !hasDraftActivity else { return }
+        let alert = NSAlert()
+        alert.messageText = "忽略同名冲突并完成这个任务？"
+        alert.informativeText = "同名文件的内容不同，App 一直不会覆盖它们。忽略后这些文件会记为“未复制、未校验”，目标里的原文件保持不变；任务会标记为完成。\n\n建议先确认目标里的同名文件确实是你要保留的版本。"
+        alert.addButton(withTitle: "忽略冲突并完成")
+        alert.addButton(withTitle: "返回")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { do { try await queue.resolveConflicts(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func cleanTemporaryFiles(_ job: TransferJob) {
+        Task {
+            let found = await Task.detached { AppModel.temporaryFiles(in: job.destination) }.value
+            guard !found.isEmpty else { error = "这个目标里没有找到拷卡遗留的临时文件。"; return }
+            let bytes = found.reduce(Int64(0)) { total, url in
+                total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            let alert = NSAlert()
+            alert.messageText = "清理拷卡遗留的临时文件？"
+            alert.informativeText = "只会删除文件名以 .copycard- 开头、.partial 结尾的隐藏临时文件，共 \(found.count) 个（\(bytesLabel(bytes))）。不会删除任何媒体文件或正式文件。"
+            alert.addButton(withTitle: "删除这些临时文件")
+            alert.addButton(withTitle: "返回")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            for url in found { try? FileManager.default.removeItem(at: url) }
+            recheckDraftSpace()
+        }
+    }
+    func startJobs(_ ids: [UUID], skipVerified: Bool = false) {
         guard let queue else { return }
         let fresh = ids.filter { !startingJobIDs.contains($0) }
         guard !fresh.isEmpty else { return }
         startingJobIDs.formUnion(fresh); sessionsStarted.formUnion(fresh); queueExpanded = true
         if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.requestPermission() }
         Task {
-            do { try await queue.start(ids: fresh) } catch { self.error = FileErrorMessage.describe(error) }
+            do { try await queue.start(ids: fresh, skipVerified: skipVerified) } catch { self.error = FileErrorMessage.describe(error) }
             // Apply every pause/cancel requested while start was still running; a slow store sync gives
             // the user several seconds to click, so one pass can lose a later click.
             while true {
