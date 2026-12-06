@@ -274,6 +274,22 @@ extension AppModel {
         guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
         Task { do { try await queue.start(ids: [job.id], skipVerified: skipVerified) } catch { self.error = FileErrorMessage.describe(error) } }
     }
+    func finishJobNow(_ job: TransferJob) {
+        guard let queue else { return }
+        guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
+        let alert = NSAlert()
+        alert.messageText = "不核对已复制文件，直接完成？"
+        alert.informativeText = "App 会相信上次的校验记录，只继续没完成的文件，不检查目标盘上已有文件是否还在。适合你确定电脑和硬盘一直没动过的情况；完成后建议再做一次「快速复核」或「全量校验」。"
+        alert.addButton(withTitle: "直接完成")
+        alert.addButton(withTitle: "返回")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { do { try await queue.finishOnly(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func quickCheckJob(_ job: TransferJob) {
+        guard let queue else { return }
+        guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
+        Task { do { try await queue.quickCheck(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
     func reverifyJob(_ job: TransferJob) {
         guard let queue else { return }
         guard !hasDraftActivity else { error = "请先完成或取消当前拷贝预览。"; return }
@@ -297,23 +313,6 @@ extension AppModel {
         alert.addButton(withTitle: "返回")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { do { try await queue.resolveConflicts(id: job.id) } catch { self.error = FileErrorMessage.describe(error) } }
-    }
-    func cleanTemporaryFiles(_ job: TransferJob) {
-        Task {
-            let found = await Task.detached { AppModel.temporaryFiles(in: job.destination) }.value
-            guard !found.isEmpty else { error = "这个目标里没有找到拷卡遗留的临时文件。"; return }
-            let bytes = found.reduce(Int64(0)) { total, url in
-                total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            }
-            let alert = NSAlert()
-            alert.messageText = "清理拷卡遗留的临时文件？"
-            alert.informativeText = "只会删除文件名以 .copycard- 开头、.partial 结尾的隐藏临时文件，共 \(found.count) 个（\(bytesLabel(bytes))）。不会删除任何媒体文件或正式文件。"
-            alert.addButton(withTitle: "删除这些临时文件")
-            alert.addButton(withTitle: "返回")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            for url in found { try? FileManager.default.removeItem(at: url) }
-            recheckDraftSpace()
-        }
     }
     func startJobs(_ ids: [UUID], skipVerified: Bool = false) {
         guard let queue else { return }

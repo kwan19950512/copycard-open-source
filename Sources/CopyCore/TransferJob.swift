@@ -35,6 +35,10 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var excludedEntries: [ManifestEntry]? = nil
     public var requiresReverification: Bool? = nil
     public var verificationStartedAt: Date? = nil
+    /// Last post-completion quick check (existence + size only, no content read).
+    public var lastQuickVerificationAt: Date? = nil
+    /// True when the task was finished by trusting previous results without re-checking existing files.
+    public var completedWithoutVerification: Bool? = nil
     public func confirmedResult(for id: UUID) -> FileCopyResult? {
         guard let result = results[id] else { return nil }
         if requiresReverification == true {
@@ -44,7 +48,8 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     }
     public var excludedCount: Int { excludedEntries?.count ?? 0 }
     public var completionLabel: String {
-        excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
+        if completedWithoutVerification == true { return "拷贝已完成；尚未二次复核" }
+        return excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
     }
     public mutating func excludeUnsupportedEntries() throws {
         let unsupported = manifest.entries.filter { $0.kind == .unsupported }

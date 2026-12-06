@@ -109,3 +109,67 @@ final class ResumeModesTests: XCTestCase {
         try await q.closeSession()
     }
 }
+
+extension ResumeModesTests {
+    func testFinishOnlyTrustsRecordWithoutCheckingTarget() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let (job, target) = try await preparedQuickResume(fs, q: q)
+        try FileManager.default.removeItem(at: target)
+        try await q.finishOnly(id: job.id)
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        XCTAssertEqual(done.completedWithoutVerification, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        try await q.closeSession()
+    }
+
+    func testQuickCheckPassesWithoutReadingSource() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let completed = try await finished(q, id: job.id)
+        let entry = try XCTUnwrap(completed.manifest.entries.first(where: { $0.kind == .file }))
+        // Source changes with the same size; quick check must still pass because it only inspects the target.
+        try Data("xyz".utf8).write(to: entry.sourceURL)
+        try await q.quickCheck(id: job.id)
+        let checked = try await finished(q, id: job.id)
+        XCTAssertEqual(checked.state, .completed)
+        XCTAssertNotNil(checked.lastQuickVerificationAt)
+        XCTAssertTrue(checked.message?.contains("快速复核通过") == true)
+        XCTAssertEqual(checked.completedWithoutVerification, false)
+        try await q.closeSession()
+    }
+
+    func testQuickCheckDetectsMissingTarget() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let completed = try await finished(q, id: job.id)
+        let entry = try XCTUnwrap(completed.manifest.entries.first(where: { $0.kind == .file }))
+        try FileManager.default.removeItem(at: completed.destination.appendingPathComponent(entry.relativePath))
+        try await q.quickCheck(id: job.id)
+        let checked = try await finished(q, id: job.id)
+        XCTAssertEqual(checked.state, .needsAttention)
+        XCTAssertTrue(checked.message?.contains("快速复核未通过") == true)
+        XCTAssertEqual(checked.results[entry.id]?.status, .failed)
+        try await q.closeSession()
+    }
+
+    func testFullReverifyClearsUnverifiedCompletionFlag() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        let entry = try XCTUnwrap(job.manifest.entries.first(where: { $0.kind == .file }))
+        try fs.file("target/a/" + entry.relativePath, Data("abc".utf8))
+        var seeded = job
+        seeded.results[entry.id] = FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: "seed")
+        try await q.enqueue(seeded); try await q.pause(id: seeded.id)
+        try await q.finishOnly(id: seeded.id)
+        let done = try await finished(q, id: seeded.id)
+        XCTAssertEqual(done.completedWithoutVerification, true)
+        try await q.reverify(id: seeded.id)
+        let reverified = try await finished(q, id: seeded.id)
+        XCTAssertEqual(reverified.state, .completed)
+        XCTAssertEqual(reverified.completedWithoutVerification, false)
+        try await q.closeSession()
+    }
+}

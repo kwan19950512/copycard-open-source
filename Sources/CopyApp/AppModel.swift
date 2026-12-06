@@ -122,17 +122,6 @@ import CopyCore
         directoryAccessWorkspaceID = workspaceID ?? controllers.first(where: { $0.value.window == NSApp.keyWindow })?.key ?? registry.workspaces.first?.id
         showDirectoryAccess = directoryAccessWorkspaceID != nil
     }
-    /// Deletes only the app's hidden `.copycard-*.partial` files under a destination.
-    nonisolated static func temporaryFiles(in root: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsPackageDescendants]) else { return [] }
-        var result: [URL] = []
-        for case let url as URL in enumerator {
-            let name = url.lastPathComponent
-            guard name.hasPrefix(".copycard-"), name.hasSuffix(".partial") else { continue }
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { result.append(url) }
-        }
-        return result
-    }
     private func show(_ workspace: WorkspaceModel) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)

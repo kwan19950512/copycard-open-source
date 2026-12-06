@@ -61,8 +61,8 @@ private struct TaskRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Image(systemName: job.state == .completed ? "checkmark.circle.fill" : (job.state == .needsAttention ? "exclamationmark.triangle" : "doc.on.doc"))
-                    .foregroundStyle(job.state == .completed ? Color.green : .accentColor)
+                Image(systemName: job.state == .completed ? (job.completedWithoutVerification == true ? "checkmark.circle" : "checkmark.circle.fill") : (job.state == .needsAttention ? "exclamationmark.triangle" : "doc.on.doc"))
+                    .foregroundStyle(job.state == .completed ? (job.completedWithoutVerification == true ? Color.orange : Color.green) : .accentColor)
                 Text(job.state.label).fontWeight(.semibold)
                 Text("\(job.manifest.fileCount) 个文件 · \(bytesLabel(job.manifest.totalBytes))").font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -77,20 +77,21 @@ private struct TaskRow: View {
                 } else if job.state == .paused || job.state == .needsAttention {
                     Menu {
                         Button("继续未完成文件（已完成文件只检查存在和大小）") { app.resumeJob(job, skipVerified: true) }
+                        Button("直接完成（不核对已完成文件，稍后复核）") { app.finishJobNow(job) }
                         Button("重新完整校验全部文件") { app.resumeJob(job, skipVerified: false) }
-                        Button("重新扫描并继续…") { app.rescanAndContinue(job) }
+                        Button("重新扫描并继续") { app.rescanAndContinue(job) }
                         if job.results.values.contains(where: { $0.status == .conflict }) {
                             Divider()
-                            Button("忽略同名冲突并完成…") { app.resolveConflicts(job) }
+                            Button("忽略同名冲突并完成") { app.resolveConflicts(job) }
                         }
-                    } label: { Label("继续…", systemImage: "play.fill") }
+                    } label: { Label("继续", systemImage: "play.fill") }
                         .menuStyle(.borderlessButton).fixedSize()
                         .disabled(app.preparing || app.acceptingDraft)
                 } else if job.state == .completed {
                     Menu {
-                        Button("重新完整校验全部文件…") { app.reverifyJob(job) }
-                        Button("清理遗留临时文件…") { app.cleanTemporaryFiles(job) }
-                    } label: { Label("重新校验…", systemImage: "checkmark.shield") }
+                        Button("快速复核（只查存在和大小）") { app.quickCheckJob(job) }
+                        Button("全量重新校验全部文件") { app.reverifyJob(job) }
+                    } label: { Label("复核", systemImage: "checkmark.shield") }
                         .menuStyle(.borderlessButton).fixedSize()
                         .disabled(app.preparing || app.acceptingDraft)
                 }
@@ -116,7 +117,11 @@ private struct TaskRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             if job.state == .completed {
-                Label(job.completionLabel, systemImage: "checkmark.shield.fill").font(.headline).foregroundStyle(.green)
+                Label(job.completionLabel, systemImage: job.completedWithoutVerification == true ? "clock.badge.questionmark" : "checkmark.shield.fill")
+                    .font(.headline).foregroundStyle(job.completedWithoutVerification == true ? .orange : .green)
+                if let date = job.lastQuickVerificationAt {
+                    Text("最近快速复核：\(AppTime.minute(date))（只查存在和大小）").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if job.excludedCount > 0 {
                 Text("另有 \(job.excludedCount) 项明确排除，未复制、未校验；详见报告。").font(.callout).foregroundStyle(.orange)
@@ -133,7 +138,7 @@ private struct TaskRow: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             if job.state == .cancelled {
-                Button("重新扫描并继续…") { app.rescanAndContinue(job) }.disabled(app.preparing || app.acceptingDraft)
+                Button("重新扫描并继续") { app.rescanAndContinue(job) }.disabled(app.preparing || app.acceptingDraft)
             }
             if job.state == .pending {
                 Text("同名文件会先校验：内容一致则保留，内容不同不会覆盖；已有文件的创建和修改时间不会自动更改。")
@@ -187,9 +192,6 @@ private struct TaskRow: View {
                 Button("在访达打开目标文件夹") { NSWorkspace.shared.open(job.destination) }
                 Button("清除任务（仅记录）") { app.perform { try await $0.clearTask(id: job.id) } }
                     .disabled(job.state == .running || job.state == .queued)
-                if job.state != .running && job.state != .queued {
-                    Button("清理本任务遗留的临时文件…") { app.cleanTemporaryFiles(job) }
-                }
                 if let report = job.reportPaths.first { Button("查看报告") { NSWorkspace.shared.open(report) } }
                 Button("补存报告") { app.perform { try await $0.regenerateReport(id: job.id) } }.disabled(job.state == .running)
                 if job.state != .running && job.state != .completed { Button("更换整批目标…") { app.reviewDestination(job) } }

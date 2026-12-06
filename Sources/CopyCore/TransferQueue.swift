@@ -15,7 +15,7 @@ public actor TransferQueue {
     private var maximumConcurrent = 2
     private var allowSharedDevice = false
     private var preparingJobs = Set<UUID>()
-    private enum RunMode { case copy, skipVerified, verifyOnly }
+    private enum RunMode { case copy, skipVerified, verifyOnly, finishOnly, quickCheck }
     private var runModes: [UUID: RunMode] = [:]
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
         self.store = store; self.inspect = inspect; self.storeLock = try store.acquireLock(); jobs = try store.load()
@@ -111,6 +111,28 @@ public actor TransferQueue {
         }
         jobs[i].state = .queued; jobs[i].batchID = UUID(); jobs[i].message = "准备重新校验…"; jobs[i].endedAt = nil
         runModes[id] = .verifyOnly
+        try persist(); pump()
+    }
+    /// Finish immediately by trusting results of already verified entries; no re-reading of existing files.
+    public func finishOnly(id: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil,
+              [.paused, .needsAttention, .cancelled].contains(jobs[i].state) else {
+            throw CopyProblem.invalid("当前状态不能直接完成，请先停止任务")
+        }
+        jobs[i].state = .queued; jobs[i].batchID = UUID(); jobs[i].message = "准备直接完成…"; jobs[i].endedAt = nil
+        runModes[id] = .finishOnly
+        try persist(); pump()
+    }
+    /// Post-completion quick check: destination existence and size only, no content read.
+    public func quickCheck(id: UUID) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil,
+              [.completed, .needsAttention, .paused, .cancelled].contains(jobs[i].state) else {
+            throw CopyProblem.invalid("当前状态不能快速复核，请先停止任务")
+        }
+        jobs[i].state = .queued; jobs[i].batchID = UUID(); jobs[i].message = "准备快速复核…"; jobs[i].endedAt = nil
+        runModes[id] = .quickCheck
         try persist(); pump()
     }
     /// Task-level algorithm choice is allowed only before the first byte is written.
@@ -276,12 +298,18 @@ public actor TransferQueue {
         do {
             preparingJobs.insert(id)
             if let i = jobs.firstIndex(where: { $0.id == id }) {
-                jobs[i].message = mode == .verifyOnly ? "正在检查来源与目标设备…" : "正在检查来源设备…"; emit()
+                switch mode {
+                case .verifyOnly: jobs[i].message = "正在检查来源与目标设备…"
+                case .quickCheck: jobs[i].message = "正在检查目标设备…"
+                case .finishOnly: jobs[i].message = "正在准备直接完成…"
+                default: jobs[i].message = "正在检查来源设备…"
+                }
+                emit()
             }
             let active = jobs.filter { $0.state == .running }, inspectVolume = inspect
             try await Task.detached {
                 switch mode {
-                case .verifyOnly:
+                case .verifyOnly, .quickCheck:
                     try StartupPreparation.validateIdentity(job: initial, inspect: inspectVolume, control: control) { stage in
                         Task { await self.reportPreparation(id: id, stage: stage) }
                     }
@@ -296,19 +324,74 @@ public actor TransferQueue {
                 try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
             }
             if let i = jobs.firstIndex(where: { $0.id == id }) {
-                jobs[i].message = mode == .verifyOnly ? "正在重新校验…" : nil
-                jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
+                if mode == .quickCheck {
+                    jobs[i].message = "正在快速复核…"; emit()
+                } else if mode == .finishOnly {
+                    jobs[i].message = "正在按上次记录完成…"; emit()
+                } else {
+                    jobs[i].message = mode == .verifyOnly ? "正在重新校验…" : nil
+                    jobs[i].requiresReverification = true; jobs[i].verificationStartedAt = Date(); try persist()
+                }
+            }
+            // "Trust the record" mode must be instant: no per-file loop, no target access.
+            if mode == .finishOnly {
+                guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+                var job = jobs[i]
+                let unresolved = job.manifest.entries.filter { job.results[$0.id]?.status.verified != true }
+                let conflicts = unresolved.filter { job.results[$0.id]?.status == .conflict }
+                if !conflicts.isEmpty, conflicts.count == unresolved.count,
+                   conflicts.allSatisfy({ Self.isMacMetadata($0.relativePath) }) {
+                    var excluded = job.excludedEntries ?? []
+                    for var entry in conflicts {
+                        entry.unsupportedReason = "macOS 系统元数据（如 .DS_Store）同名内容不同，已保留目标原文件；未复制、未校验"
+                        excluded.append(entry)
+                    }
+                    job.excludedEntries = excluded
+                    job.manifest.entries.removeAll { entry in conflicts.contains { $0.id == entry.id } }
+                }
+                job.requiresReverification = false
+                jobs[i] = job
+                if job.manifest.entries.allSatisfy({ job.results[$0.id]?.status.verified == true }) {
+                    jobs[i].completedWithoutVerification = true
+                    try persist()
+                    try finish(id: id, state: .completed, message: "已按上次记录直接完成，没有重新核对已复制文件；建议随后做快速复核或全量校验。", writeReport: false)
+                } else {
+                    try finish(id: id, state: .needsAttention, message: "仍有未完成的文件，请继续处理。")
+                }
+                return
             }
             let engine = CopyEngine()
             var processedBytes: Int64 = 0, verifiedFiles = 0
+            var quickProblems: [String] = []
             var checkpoint = ProgressCheckpoint()
             for entry in initial.manifest.entries {
                 if let interruption = control.interruption {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
                 }
-                try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
                 // Fast resume: trust a previously verified entry but still require the target object to exist
                 // with the same size. The UI labels this as a quick check, not a full read-back verification.
+                if mode == .finishOnly, let previous = initial.results[entry.id], previous.status.verified {
+                    processedBytes += entry.size
+                    if entry.kind == .file { verifiedFiles += 1 }
+                    let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
+                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                    reportProgress(id: id, value: value)
+                    continue
+                }
+                if mode == .quickCheck {
+                    let ok = Self.quickTargetMatches(entry, destination: initial.destination)
+                    processedBytes += entry.size
+                    if entry.kind == .file { if ok { verifiedFiles += 1 } else { quickProblems.append(entry.relativePath) } }
+                    else if !ok { quickProblems.append(entry.relativePath) }
+                    if !ok, let i = jobs.firstIndex(where: { $0.id == id }) {
+                        let message = entry.kind == .directory ? "快速复核：目标文件夹不存在" : "快速复核：目标文件不存在或大小不一致"
+                        jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: .failed, message: message)
+                    }
+                    let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
+                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                    reportProgress(id: id, value: value)
+                    continue
+                }
                 if mode == .skipVerified, let previous = initial.results[entry.id], previous.status.verified,
                    Self.quickTargetMatches(entry, destination: initial.destination) {
                     if let i = jobs.firstIndex(where: { $0.id == id }) {
@@ -322,6 +405,7 @@ public actor TransferQueue {
                     if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime) { try persist() }
                     continue
                 }
+                try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
                 let processedBefore = processedBytes, verifiedBefore = verifiedFiles
                 let result: FileCopyResult
                 if mode == .verifyOnly {
@@ -365,6 +449,26 @@ public actor TransferQueue {
                     try finish(id: id, state: .needsAttention, message: result.message); return
                 }
             }
+            if mode == .quickCheck, let job = jobs.first(where: { $0.id == id }) {
+                let allVerified = job.manifest.entries.allSatisfy { job.results[$0.id]?.status.verified == true }
+                let success = quickProblems.isEmpty && allVerified
+                let checkedAt = Date()
+                let message = success
+                    ? "快速复核通过：\(job.manifest.fileCount) 个文件存在且大小一致（未读取内容）。"
+                    : "快速复核未通过：\(quickProblems.count) 个目标文件不存在或大小不一致。"
+                if let i = jobs.firstIndex(where: { $0.id == id }) {
+                    jobs[i].lastQuickVerificationAt = checkedAt
+                    jobs[i].completedWithoutVerification = false
+                }
+                try finish(id: id, state: success ? .completed : .needsAttention, message: message, writeReport: false)
+                if let current = jobs.first(where: { $0.id == id }),
+                   let url = try? ReportWriter().writeQuickCheck(job: current, checkedAt: checkedAt, problems: quickProblems),
+                   let i = jobs.firstIndex(where: { $0.id == id }) {
+                    jobs[i].reportPaths = [url] + jobs[i].reportPaths
+                    try persist()
+                }
+                return
+            }
             // macOS metadata (for example .DS_Store) often differs between source and target; it must not
             // block an otherwise complete task. Keep target files untouched and record them as excluded.
             if let i = jobs.firstIndex(where: { $0.id == id }) {
@@ -390,6 +494,9 @@ public actor TransferQueue {
             if success && job.excludedCount > 0 && job.manifest.fileCount == 0 {
                 try finish(id: id, state: .needsAttention, message: "没有文件通过校验；\(job.excludedCount) 项未复制、未校验。")
                 return
+            }
+            if success {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].completedWithoutVerification = false }
             }
             if success && mode != .verifyOnly {
                 if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在复查来源是否新增、删除或变化…"; emit() }

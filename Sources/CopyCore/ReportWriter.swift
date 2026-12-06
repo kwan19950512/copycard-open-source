@@ -60,6 +60,27 @@ public struct ReportWriter {
                                details: base.appendingPathComponent("拷贝校验报告/" + detailName),
                                mhl: base.appendingPathComponent(mhlName))
     }
+    public func writeQuickCheck(job: TransferJob, checkedAt: Date, problems: [String]) throws -> URL {
+        let rootName: String? = job.manifest.selections.count == 1 && job.manifest.selections[0].includeRoot
+            ? job.manifest.entries.first(where: { $0.kind == .directory && $0.sourceURL == job.manifest.selections[0].root && !$0.relativePath.contains("/") })?.relativePath : nil
+        let base = rootName.map { job.destination.appendingPathComponent($0) } ?? job.destination
+        let reportFolder = try SecureDirectory(root: base, subdirectory: "拷贝校验报告")
+        let formatter = ISO8601DateFormatter()
+        let text = """
+        拷卡快速复核报告
+        复核时间：\(formatter.string(from: checkedAt))
+        任务：\(job.id)
+        复核范围：\(job.manifest.fileCount) 个文件；只核对目标路径是否存在、文件大小是否与任务记录一致，没有读取文件内容。
+        结论：\(problems.isEmpty ? "通过" : "未通过")
+        问题：\(problems.isEmpty ? "无" : "\(problems.count) 项")
+        \(problems.joined(separator: "\n"))
+
+        说明：快速复核不能替代全量内容校验；需要确认内容一致时请执行「重新完整校验」。
+        """
+        let name = "CopyCard-" + job.id.uuidString + "-quickcheck-" + UUID().uuidString + ".txt"
+        try writeExclusive(Data(text.utf8), name: name, directory: reportFolder)
+        return base.appendingPathComponent("拷贝校验报告/" + name)
+    }
     private func writeExclusive(_ data: Data, name: String, directory: SecureDirectory) throws {
         try directory.validate()
         let fd = openat(directory.fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
