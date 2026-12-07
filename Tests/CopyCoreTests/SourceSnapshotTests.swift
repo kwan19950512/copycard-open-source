@@ -16,6 +16,18 @@ final class SourceSnapshotTests: XCTestCase {
         try Data("changed".utf8).write(to: file)
         XCTAssertTrue(SourceSnapshot.hasChanges(original: original, current: try builder.build(selection), excluded: []))
     }
+    func testSourceAdditionsDoNotBlockCompletedCopyScope() throws {
+        let fs = try TestFiles(), source = try fs.directory("source")
+        _ = try fs.file("source/a", Data("a".utf8))
+        let builder = ManifestBuilder(), selection = [SourceSelection(root: source)]
+        let original = try builder.build(selection)
+        _ = try fs.file("source/new")
+        let diff = SourceSnapshot.diff(original: original, current: try builder.build(selection), excluded: [])
+        XCTAssertEqual(diff.added.count, 1)
+        XCTAssertTrue(diff.removed.isEmpty && diff.changed.isEmpty && !diff.volumesChanged)
+        XCTAssertFalse(diff.blocksCompletion, "new files outside the original selection must not fail the copied scope")
+        XCTAssertTrue(SourceSnapshot.hasChanges(original: original, current: try builder.build(selection), excluded: []))
+    }
     func testRescanPreservesUnchangedIDsAndReportsChanges() throws {
         let fs = try TestFiles(), source = try fs.directory("source")
         _ = try fs.file("source/keep", Data("keep".utf8))

@@ -504,8 +504,18 @@ public actor TransferQueue {
                 if let interruption = control.interruption {
                     try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
                 }
-                if SourceSnapshot.hasChanges(original: job.manifest, current: current, excluded: job.excludedEntries ?? []) {
-                    try finish(id: id, state: .needsAttention, message: "来源在拷贝期间新增、删除或更改了项目；本次不能标记全部完成，请重新扫描处理。")
+                let diff = SourceSnapshot.diff(original: job.manifest, current: current, excluded: job.excludedEntries ?? [])
+                if diff.blocksCompletion {
+                    var details: [String] = []
+                    if diff.volumesChanged { details.append("来源磁盘身份发生变化") }
+                    if !diff.removed.isEmpty { details.append("删除了 \(diff.removed.count) 项") }
+                    if !diff.changed.isEmpty { details.append("更改了 \(diff.changed.count) 项") }
+                    if !diff.added.isEmpty { details.append("新增了 \(diff.added.count) 项") }
+                    try finish(id: id, state: .needsAttention, message: "来源在拷贝期间\(details.joined(separator: "、"))；本次不能标记全部完成，请重新扫描处理。")
+                    return
+                }
+                if !diff.added.isEmpty {
+                    try finish(id: id, state: .completed, message: "来源在拷贝期间新增了 \(diff.added.count) 项（不属于本次选中的文件，未复制）；本次选中的文件已全部复制并校验通过。需要时可重新扫描复制新增项。")
                     return
                 }
             }

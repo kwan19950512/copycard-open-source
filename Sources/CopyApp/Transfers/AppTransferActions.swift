@@ -81,7 +81,7 @@ extension AppModel {
     }
     func paste(into destination: URL) {
         let batch = copiedBatches.first { $0.id == selectedCopyBatchID }
-        if !copiedBatches.isEmpty && batch == nil { error = "请先选择一个待拷贝批次，再粘贴到它的目标文件夹。"; return }
+        if !copiedBatches.isEmpty && batch == nil { error = "还没有可粘贴的拷贝批次：请先在来源选中文件并点『复制所选』，再到目标文件夹点『粘贴到这里』。"; return }
         let urls = batch?.sources ?? ((NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? [])
         guard !urls.isEmpty else { error = "剪贴板里没有文件，请先选择文件并复制"; return }
         guard !hasDraftActivity else { error = "当前批次已有预览，请确认、修改目标或取消预览。"; return }

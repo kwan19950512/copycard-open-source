@@ -13,6 +13,21 @@ final class ResumeModesTests: XCTestCase {
         throw CopyProblem.invalid("测试任务未在时限内完成")
     }
 
+    func testNewSourceFileAfterEnqueueStillCompletesCopiedScope() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let root = try fs.directory("source/dir")
+        try fs.file("source/dir/a", Data("a".utf8))
+        var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+        manifest.volumes = [testVolume(fs, devices: ["reader"])]
+        let job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        try await q.enqueue(job)
+        _ = try fs.file("source/dir/new-file.mp4")
+        try await q.start(ids: [job.id])
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        XCTAssertTrue(done.message?.contains("新增") == true)
+        try await q.closeSession()
+    }
     func testMetadataConflictDoesNotBlockCompletion() async throws {
         let fs = try TestFiles(), q = try queue(fs)
         let root = try fs.directory("source/dir")
