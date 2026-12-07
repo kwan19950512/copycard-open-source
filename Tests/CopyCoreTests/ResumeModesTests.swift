@@ -72,18 +72,21 @@ final class ResumeModesTests: XCTestCase {
         try await q.closeSession()
     }
     func testNewSourceFileAfterEnqueueStillCompletesCopiedScope() async throws {
-        let fs = try TestFiles(), q = try queue(fs)
+        let fs = try TestFiles()
+        let q = try TransferQueue(store: JobStore(directory: fs.root.appendingPathComponent("state")))
         let root = try fs.directory("source/dir")
         try fs.file("source/dir/a", Data("a".utf8))
         var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
-        manifest.volumes = [testVolume(fs, devices: ["reader"])]
-        let job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        manifest.volumes = [try VolumeInspector().inspect(root)]
+        let destination = try fs.directory("target")
+        let job = TransferJob(manifest: manifest, destination: destination, destinationVolume: try VolumeInspector().inspect(destination))
         try await q.enqueue(job)
         _ = try fs.file("source/dir/new-file.mp4")
         try await q.start(ids: [job.id])
         let done = try await finished(q, id: job.id)
         XCTAssertEqual(done.state, .completed)
-        XCTAssertTrue(done.message?.contains("新增") == true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: done.destination.appendingPathComponent("dir/new-file.mp4").path),
+                      "new files under a selected folder must be copied before the task completes")
         try await q.closeSession()
     }
     func testMetadataConflictDoesNotBlockCompletion() async throws {

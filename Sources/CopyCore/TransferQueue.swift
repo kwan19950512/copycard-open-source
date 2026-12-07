@@ -17,6 +17,7 @@ public actor TransferQueue {
     private var preparingJobs = Set<UUID>()
     private enum RunMode { case copy, skipVerified, verifyOnly, finishOnly, quickCheck }
     private var runModes: [UUID: RunMode] = [:]
+    private var rescanRetries: [UUID: Int] = [:]
     public init(store: JobStore, inspect: @escaping (URL) throws -> VolumeInfo = VolumeInspector().inspect) throws {
         self.store = store; self.inspect = inspect; self.storeLock = try store.acquireLock(); jobs = try store.load()
         if try store.beginSession() {
@@ -564,7 +565,25 @@ public actor TransferQueue {
                     return
                 }
                 if !diff.added.isEmpty {
-                    try finish(id: id, state: .completed, message: "来源在拷贝期间新增了 \(diff.added.count) 项（不属于本次选中的文件，未复制）；本次选中的文件已全部复制并校验通过。需要时可重新扫描复制新增项。")
+                    // The selected source folders gained files after the initial scan (for example a card
+                    // that finished mounting). Do not claim success with an incomplete copy: adopt the new
+                    // entries, keep every verified result, and continue in a fresh run.
+                    let attempts = rescanRetries[id, default: 0]
+                    if attempts >= 2 {
+                        try finish(id: id, state: .needsAttention, message: "来源在拷贝期间持续新增文件（共 \(diff.added.count) 项未复制）；请检查来源后重新扫描。")
+                        return
+                    }
+                    guard let i = jobs.firstIndex(where: { $0.id == id }), let currentJob = jobs.first(where: { $0.id == id }) else { return }
+                    let plan = try RescanPlan(job: currentJob, scanned: current)
+                    jobs[i].manifest = plan.manifest
+                    jobs[i].requiresReverification = true
+                    jobs[i].verificationStartedAt = nil
+                    jobs[i].state = .queued
+                    jobs[i].endedAt = nil
+                    jobs[i].message = "来源新增了 \(diff.added.count) 项，正在继续复制…"
+                    rescanRetries[id] = attempts + 1
+                    runModes[id] = .skipVerified
+                    try persist(); emit()
                     return
                 }
             }
@@ -629,6 +648,7 @@ public actor TransferQueue {
     }
     private func finish(id: UUID, state: JobState, message: String? = nil, writeReport: Bool = true) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        if [.completed, .needsAttention, .cancelled].contains(state) { rescanRetries[id] = nil }
         jobs[i].state = state; jobs[i].message = message
         if [.completed, .needsAttention, .cancelled].contains(state) { jobs[i].endedAt = Date() }
         try persist()
