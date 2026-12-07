@@ -83,13 +83,14 @@ public actor TransferQueue {
             let peers = batch.filter { $0.destination != destination && $0.destinationVolume.id == volume.id }
             var reserved = try Preflight.reservedBytes(jobs: existing, volumeID: volume.id)
             for peer in peers {
-                let (sum, overflow) = reserved.addingReportingOverflow(try Preflight.remainingWriteBytes(manifest: peer.manifest, destination: peer.destination))
+                let (sum, overflow) = reserved.addingReportingOverflow(try Preflight.remainingWriteBytes(manifest: peer.manifest, destination: peer.destination, prefixOnConflict: peer.effectiveCollisionPolicy == .prefix))
                 guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; reserved = sum
             }
             let manifest = CopyManifest(selections: group.flatMap { $0.manifest.selections }, entries: group.flatMap { $0.manifest.entries }, volumes: group.flatMap { $0.manifest.volumes })
             var resumable: [UUID: Int64] = [:]
             for job in group { resumable.merge(Preflight.resumablePartialBytes(job: job)) { max($0, $1) } }
-            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved, resumableBytes: resumable)
+            let prefixOnConflict = group.contains { $0.effectiveCollisionPolicy == .prefix }
+            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved, resumableBytes: resumable, prefixOnConflict: prefixOnConflict)
             guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
         }
     }
@@ -142,6 +143,14 @@ public actor TransferQueue {
             throw CopyProblem.invalid("只能在任务开始前选择校验算法")
         }
         jobs[i].algorithm = algorithm; try persist()
+    }
+    /// Choose how same-name files with different content are handled before the task starts.
+    public func setCollisionPolicy(id: UUID, policy: CollisionPolicy) throws {
+        guard persistenceError == nil else { throw CopyProblem.invalid(persistenceError!) }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), runners[id] == nil, jobs[i].state == .pending else {
+            throw CopyProblem.invalid("只能在任务开始前选择同名文件处理方式")
+        }
+        jobs[i].collisionPolicy = policy; try persist()
     }
     /// Explicitly accept same-name files that differ and complete the task; original target files stay untouched.
     public func resolveConflicts(id: UUID) throws {
@@ -379,7 +388,8 @@ public actor TransferQueue {
                     continue
                 }
                 if mode == .quickCheck {
-                    let ok = Self.quickTargetMatches(entry, destination: initial.destination)
+                    let targetRelative = initial.results[entry.id]?.targetRelativePath
+                    let ok = Self.quickTargetMatches(entry, destination: initial.destination, relativePath: targetRelative)
                     processedBytes += entry.size
                     if entry.kind == .file { if ok { verifiedFiles += 1 } else { quickProblems.append(entry.relativePath) } }
                     else if !ok { quickProblems.append(entry.relativePath) }
@@ -393,9 +403,10 @@ public actor TransferQueue {
                     continue
                 }
                 if mode == .skipVerified, let previous = initial.results[entry.id], previous.status.verified,
-                   Self.quickTargetMatches(entry, destination: initial.destination) {
+                   Self.quickTargetMatches(entry, destination: initial.destination, relativePath: previous.targetRelativePath) {
                     if let i = jobs.firstIndex(where: { $0.id == id }) {
-                        jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: previous.status, digest: previous.digest, message: previous.message)
+                        jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: previous.status, digest: previous.digest,
+                                                                   message: previous.message, targetRelativePath: previous.targetRelativePath)
                     }
                     processedBytes += entry.size
                     if entry.kind == .file { verifiedFiles += 1 }
@@ -407,20 +418,24 @@ public actor TransferQueue {
                 }
                 try jobs.first(where: { $0.id == id })?.destinationAnchor?.validate()
                 let processedBefore = processedBytes, verifiedBefore = verifiedFiles
-                let result: FileCopyResult
+                var result: FileCopyResult
                 if mode == .verifyOnly {
+                    let targetRelative = initial.results[entry.id]?.targetRelativePath
                     if entry.kind == .directory {
                         let sourceOK = (try? FileFingerprint.read(entry.sourceURL).1) == entry.fingerprint
                         result = sourceOK && Self.quickTargetMatches(entry, destination: initial.destination)
                             ? FileCopyResult(entryID: entry.id, status: .directoryCreated)
                             : FileCopyResult(entryID: entry.id, status: .failed, message: "重新校验时目标文件夹不存在或来源目录已变化")
-                    } else if !Self.targetFileExists(entry, destination: initial.destination) {
+                    } else if !Self.targetFileExists(entry, destination: initial.destination, relativePath: targetRelative) {
                         result = FileCopyResult(entryID: entry.id, status: .failed, message: "重新校验时目标文件不存在")
                     } else {
-                        result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: nil) { value in
+                        var effective = entry
+                        if let targetRelative { effective.relativePath = targetRelative }
+                        result = await engine.copy(entry: effective, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: nil) { value in
                             let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
                             Task { self.reportProgress(id: id, value: combined) }
                         }
+                        if let targetRelative { result.targetRelativePath = targetRelative }
                     }
                 } else {
                     result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: initial.results[entry.id]?.temporaryName) { value in
@@ -468,6 +483,40 @@ public actor TransferQueue {
                     try persist()
                 }
                 return
+            }
+            // Same-name collisions can be kept side by side by prefixing the incoming file with the
+            // source volume name (for example "Untitled 1_"). Done after the main pass so the existing
+            // file is never touched and a resumed task can reuse its previous prefixed target.
+            if mode == .copy, let snapshot = jobs.first(where: { $0.id == id }), snapshot.effectiveCollisionPolicy == .prefix {
+                let conflicts = snapshot.manifest.entries.filter { snapshot.confirmedResult(for: $0.id)?.status == .conflict }
+                for entry in conflicts {
+                    if let interruption = control.interruption {
+                        try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
+                    }
+                    let prefix = Self.collisionPrefix(for: entry, manifest: snapshot.manifest)
+                    guard let altPath = Self.alternateRelativePath(entry: entry, destination: snapshot.destination, prefix: prefix) else { continue }
+                    var alt = entry; alt.relativePath = altPath
+                    let processedBefore = processedBytes, verifiedBefore = verifiedFiles
+                    let result = await engine.copy(entry: alt, destination: snapshot.destination, algorithm: snapshot.algorithm,
+                                                   control: control, previousTemporaryName: nil) { value in
+                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                        Task { self.reportProgress(id: id, value: combined) }
+                    }
+                    processedBytes += entry.size
+                    if result.status.verified { verifiedFiles += 1 }
+                    guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+                    if result.status.verified {
+                        var updated = result
+                        updated.targetRelativePath = altPath
+                        updated.message = "同名文件内容不同，已加来源前缀另存为 \(altPath)"
+                        jobs[i].results[entry.id] = updated
+                    }
+                    if result.status == .paused || result.status == .cancelled {
+                        try finish(id: id, state: result.status == .paused ? .paused : .cancelled, message: result.message); return
+                    }
+                    if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime) { try persist() }
+                }
+                try persist()
             }
             // macOS metadata (for example .DS_Store) often differs between source and target; it must not
             // block an otherwise complete task. Keep target files untouched and record them as excluded.
@@ -538,19 +587,40 @@ public actor TransferQueue {
     private static func relativeTarget(_ entry: ManifestEntry, destination: URL) -> URL {
         destination.appendingPathComponent(entry.relativePath)
     }
-    private static func quickTargetMatches(_ entry: ManifestEntry, destination: URL) -> Bool {
+    private static func quickTargetMatches(_ entry: ManifestEntry, destination: URL, relativePath: String? = nil) -> Bool {
         var info = stat()
-        guard lstat(relativeTarget(entry, destination: destination).path, &info) == 0 else { return false }
+        let url = relativePath.map { destination.appendingPathComponent($0) } ?? relativeTarget(entry, destination: destination)
+        guard lstat(url.path, &info) == 0 else { return false }
         switch entry.kind {
         case .file: return info.st_mode & S_IFMT == S_IFREG && info.st_size == entry.fingerprint.size
         case .directory: return info.st_mode & S_IFMT == S_IFDIR
         case .unsupported: return false
         }
     }
-    private static func targetFileExists(_ entry: ManifestEntry, destination: URL) -> Bool {
+    private static func targetFileExists(_ entry: ManifestEntry, destination: URL, relativePath: String? = nil) -> Bool {
         var info = stat()
-        guard lstat(relativeTarget(entry, destination: destination).path, &info) == 0 else { return false }
+        let url = relativePath.map { destination.appendingPathComponent($0) } ?? relativeTarget(entry, destination: destination)
+        guard lstat(url.path, &info) == 0 else { return false }
         return info.st_mode & S_IFMT == S_IFREG
+    }
+    static func collisionPrefix(for entry: ManifestEntry, manifest: CopyManifest) -> String {
+        let volume = manifest.volumes.first { PathSafety.contains($0.root, entry.sourceURL) } ?? manifest.volumes.first
+        var name = volume?.name ?? ""
+        if name.isEmpty { name = volume?.root.lastPathComponent ?? "来源" }
+        name = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return name.isEmpty ? "来源_" : name + "_"
+    }
+    static func alternateRelativePath(entry: ManifestEntry, destination: URL, prefix: String) -> String? {
+        let path = entry.relativePath as NSString
+        let directory = path.deletingLastPathComponent
+        let name = path.lastPathComponent
+        for attempt in 1...100 {
+            let candidateName = attempt == 1 ? prefix + name : prefix + name + " (\(attempt))"
+            let candidate = directory.isEmpty ? candidateName : directory + "/" + candidateName
+            guard (try? PathSafety.validateRelative(candidate)) != nil else { continue }
+            if !FileManager.default.fileExists(atPath: destination.appendingPathComponent(candidate).path) { return candidate }
+        }
+        return nil
     }
     static func isMacMetadata(_ relativePath: String) -> Bool {
         let name = relativePath.split(separator: "/").last.map(String.init) ?? relativePath

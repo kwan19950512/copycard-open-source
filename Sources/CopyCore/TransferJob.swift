@@ -2,6 +2,12 @@ import Foundation
 
 public enum JobState: String, Codable, Sendable { case pending, queued, running, paused, cancelled, needsAttention, completed }
 public enum ReportState: String, Codable, Sendable { case pending, saved, failed }
+public enum CollisionPolicy: String, Codable, CaseIterable, Sendable {
+    /// Keep the existing file and report a same-name conflict (historical default).
+    case preserve
+    /// Save the incoming file under a source-prefixed name next to the existing one.
+    case prefix
+}
 public struct TransferJob: Codable, Identifiable, Sendable {
     public var id: UUID = UUID()
     public var batchID: UUID?
@@ -39,6 +45,9 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var lastQuickVerificationAt: Date? = nil
     /// True when the task was finished by trusting previous results without re-checking existing files.
     public var completedWithoutVerification: Bool? = nil
+    /// Same-name collision handling chosen before the task starts; nil means preserve.
+    public var collisionPolicy: CollisionPolicy? = nil
+    public var effectiveCollisionPolicy: CollisionPolicy { collisionPolicy ?? .preserve }
     public func confirmedResult(for id: UUID) -> FileCopyResult? {
         guard let result = results[id] else { return nil }
         if requiresReverification == true {

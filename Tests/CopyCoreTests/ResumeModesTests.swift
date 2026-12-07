@@ -13,6 +13,64 @@ final class ResumeModesTests: XCTestCase {
         throw CopyProblem.invalid("测试任务未在时限内完成")
     }
 
+    func testOneBatchTwoCardsSameStructureWithPrefixPolicies() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        func makeJob(_ source: String, _ data: Data) throws -> TransferJob {
+            try fs.file("source/\(source)/dir/a", data)
+            let root = fs.root.appendingPathComponent("source/\(source)/dir")
+            var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+            var volume = testVolume(fs, devices: ["disk-test"]); volume.name = "卡\(source.uppercased())"
+            manifest.volumes = [volume]
+            var job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs, devices: ["disk-test"]))
+            job.collisionPolicy = .prefix
+            return job
+        }
+        let a = try makeJob("a", Data("first".utf8)), b = try makeJob("b", Data("second".utf8))
+        try await q.enqueueValidatedBatch([a, b])
+        try await q.start(ids: [a.id, b.id])
+        let doneA = try await finished(q, id: a.id), doneB = try await finished(q, id: b.id)
+        XCTAssertEqual(doneA.state, .completed); XCTAssertEqual(doneB.state, .completed)
+        let names = try FileManager.default.contentsOfDirectory(atPath: doneA.destination.appendingPathComponent("dir").path)
+        let media = names.filter { $0 == "a" || $0.hasPrefix("卡B_") }
+        XCTAssertEqual(media.count, 2, "\(names)")
+        XCTAssertTrue(media.contains("a"))
+        XCTAssertTrue(media.contains { $0.hasPrefix("卡B_") }, "\(names)")
+        try await q.closeSession()
+    }
+    func testSameNameDifferentContentSavesPrefixedCopy() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        func makeJob(_ source: String, _ data: Data, policy: CollisionPolicy?) throws -> TransferJob {
+            try fs.file("source/\(source)/dir/a", data)
+            let root = fs.root.appendingPathComponent("source/\(source)/dir")
+            var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+            var volume = testVolume(fs, devices: ["disk-test"]); volume.name = "卡\(source.uppercased())"
+            manifest.volumes = [volume]
+            var job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs, devices: ["disk-test"]))
+            job.collisionPolicy = policy
+            return job
+        }
+        let first = try makeJob("a", Data("first".utf8), policy: nil)
+        let second = try makeJob("b", Data("second".utf8), policy: .prefix)
+        try await q.enqueue(first); try await q.enqueue(second)
+        try await q.start(ids: [first.id, second.id])
+        let doneA = try await finished(q, id: first.id)
+        let doneB = try await finished(q, id: second.id)
+        XCTAssertEqual(doneA.state, .completed)
+        XCTAssertEqual(doneB.state, .completed)
+        XCTAssertEqual(try Data(contentsOf: doneB.destination.appendingPathComponent("dir/a")), Data("first".utf8))
+        let entry = try XCTUnwrap(doneB.manifest.entries.first { $0.kind == .file })
+        let targetPath = try XCTUnwrap(doneB.results[entry.id]?.targetRelativePath)
+        XCTAssertTrue(targetPath.contains("卡B_"), targetPath)
+        XCTAssertEqual(try Data(contentsOf: doneB.destination.appendingPathComponent(targetPath)), Data("second".utf8))
+        let mhl = try String(contentsOf: try XCTUnwrap(doneB.reportPaths.first { $0.pathExtension == "mhl" }))
+        XCTAssertTrue(mhl.contains(targetPath))
+        // A full re-check must follow the recorded prefixed target instead of conflicting again.
+        try await q.reverify(id: second.id)
+        let reverified = try await finished(q, id: second.id)
+        XCTAssertEqual(reverified.state, .completed)
+        XCTAssertEqual(reverified.results[entry.id]?.targetRelativePath, targetPath)
+        try await q.closeSession()
+    }
     func testNewSourceFileAfterEnqueueStillCompletesCopiedScope() async throws {
         let fs = try TestFiles(), q = try queue(fs)
         let root = try fs.directory("source/dir")

@@ -14,9 +14,10 @@ public enum MHLWriter {
         root.addChild(creator)
         for entry in job.manifest.entries where entry.kind == .file {
             guard let result = job.confirmedResult(for: entry.id), result.status.verified, let digest = result.digest else { continue }
-            try PathSafety.validateRelative(entry.relativePath)
+            let filePath = result.targetRelativePath ?? entry.relativePath
+            try PathSafety.validateRelative(filePath)
             let hash = XMLElement(name: "hash")
-            hash.addChild(XMLElement(name: "file", stringValue: entry.relativePath))
+            hash.addChild(XMLElement(name: "file", stringValue: filePath))
             hash.addChild(XMLElement(name: "size", stringValue: String(entry.size)))
             hash.addChild(XMLElement(name: "lastmodificationdate", stringValue: date.string(from: Date(timeIntervalSince1970: Double(entry.fingerprint.modifiedSeconds)))))
             hash.addChild(XMLElement(name: job.algorithm == .xxh64 ? "xxhash64be" : "md5", stringValue: digest))

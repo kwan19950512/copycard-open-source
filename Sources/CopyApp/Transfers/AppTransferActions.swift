@@ -125,18 +125,23 @@ extension AppModel {
                     for job in group { resumable.merge(Preflight.resumablePartialBytes(job: job)) { max($0, $1) } }
                     let breakdown = try Preflight.reservedBreakdown(jobs: jobs.filter { job in !candidates.contains { $0.id == job.id } }, volumeID: first.destinationVolume.id)
                     let reserved = breakdown.bytes
+                    let prefixOnConflict = group.contains { $0.effectiveCollisionPolicy == .prefix }
                     var check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: reserved,
-                                                      resumableBytes: resumable, reservedTasks: breakdown.tasks)
+                                                      resumableBytes: resumable, reservedTasks: breakdown.tasks,
+                                                      prefixOnConflict: prefixOnConflict)
                     // Different target folders on the same volume still share available bytes.
                     let siblingBytes = try groups.filter { $0.key != destination && $0.value[0].destinationVolume.id == first.destinationVolume.id }.values.flatMap { $0 }.reduce(Int64(0)) { total, job in
-                        let bytes = try Preflight.remainingWriteBytes(manifest: job.manifest, destination: job.destination, resumableBytes: Preflight.resumablePartialBytes(job: job))
+                        let bytes = try Preflight.remainingWriteBytes(manifest: job.manifest, destination: job.destination,
+                                                                      resumableBytes: Preflight.resumablePartialBytes(job: job),
+                                                                      prefixOnConflict: job.effectiveCollisionPolicy == .prefix)
                         let (sum, overflow) = total.addingReportingOverflow(bytes)
                         guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; return sum
                     }
                     let (allReserved, overflow) = reserved.addingReportingOverflow(siblingBytes)
                     guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }
                     if siblingBytes > 0 { check = try Preflight().check(manifest: manifest, destination: destination, reservedBytes: allReserved,
-                                                                         resumableBytes: resumable, reservedTasks: breakdown.tasks) }
+                                                                         resumableBytes: resumable, reservedTasks: breakdown.tasks,
+                                                                         prefixOnConflict: prefixOnConflict) }
                     output[destination] = check
                 }
                 return output
@@ -298,6 +303,16 @@ extension AppModel {
     func setJobAlgorithm(_ job: TransferJob, _ algorithm: HashAlgorithm) {
         guard let queue else { return }
         Task { do { try await queue.setAlgorithm(id: job.id, algorithm: algorithm) } catch { self.error = FileErrorMessage.describe(error) } }
+    }
+    func setDraftCollisionPolicy(_ policy: CollisionPolicy) {
+        guard draft != nil, !acceptingDraft else { return }
+        draft?.collisionPolicy = policy
+        for index in additionalDrafts.indices { additionalDrafts[index].collisionPolicy = policy }
+        Task { await refreshDraftPreflight() }
+    }
+    func setJobCollisionPolicy(_ job: TransferJob, _ policy: CollisionPolicy) {
+        guard let queue else { return }
+        Task { do { try await queue.setCollisionPolicy(id: job.id, policy: policy) } catch { self.error = FileErrorMessage.describe(error) } }
     }
     func setDraftAlgorithm(_ algorithm: HashAlgorithm) {
         guard draft != nil, !acceptingDraft else { return }

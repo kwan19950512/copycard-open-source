@@ -67,6 +67,7 @@ enum StartupPreparation {
         let preflight = try Preflight(inspect: { _ in target }).check(manifest: job.manifest, destination: job.destination,
                                                                       reservedBytes: reserved,
                                                                       resumableBytes: Preflight.resumablePartialBytes(job: job),
+                                                                      prefixOnConflict: job.effectiveCollisionPolicy == .prefix,
                                                                       checkCancellation: interrupted)
         guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
         try interrupted(); try job.destinationAnchor?.validate()

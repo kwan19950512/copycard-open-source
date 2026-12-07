@@ -26,7 +26,8 @@ public struct ReportWriter {
         let prefix = "CopyCard-" + job.id.uuidString + "-" + UUID().uuidString
         let summaryName = prefix + ".txt"; let detailName = prefix + ".json"; let mhlName = prefix + ".mhl"
         let rows = job.manifest.entries.map { entry in
-            ReportRow(path: entry.relativePath, size: entry.size, kind: entry.kind.rawValue,
+            let targetPath = job.confirmedResult(for: entry.id)?.targetRelativePath ?? entry.relativePath
+            return ReportRow(path: targetPath, size: entry.size, kind: entry.kind.rawValue,
                       status: job.confirmedResult(for: entry.id)?.status.rawValue ?? (job.results[entry.id] == nil ? "pending" : "historicalUnconfirmed"),
                       digest: job.confirmedResult(for: entry.id)?.digest,
                       error: job.confirmedResult(for: entry.id)?.message ?? (job.results[entry.id] != nil && job.confirmedResult(for: entry.id) == nil ? "异常中断后尚未重新核验，历史结果不作为本次校验通过依据" : nil))

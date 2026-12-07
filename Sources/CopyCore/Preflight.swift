@@ -67,11 +67,18 @@ public struct Preflight {
         }
         return result
     }
-    public static func remainingWriteBytes(manifest: CopyManifest, destination: URL, resumableBytes: [UUID: Int64] = [:], checkCancellation: () throws -> Void = {}) throws -> Int64 {
+    public static func remainingWriteBytes(manifest: CopyManifest, destination: URL, resumableBytes: [UUID: Int64] = [:],
+                                           prefixOnConflict: Bool = false, checkCancellation: () throws -> Void = {}) throws -> Int64 {
         _ = try PathSafety.directoryWithoutLinks(destination)
         var total: Int64 = 0
         for entry in manifest.entries where entry.kind == .file {
             try checkCancellation()
+            if prefixOnConflict {
+                // A colliding file may be saved under a new prefixed name, so reserve a full write.
+                let (next, overflow) = total.addingReportingOverflow(entry.size)
+                guard !overflow else { throw CopyProblem.invalid("容量超出可计算范围") }; total = next
+                continue
+            }
             do { _ = try FileFingerprint.read(destination.appendingPathComponent(entry.relativePath)) }
             catch let error as POSIXError where error.code == .ENOENT {
                 let resumed = min(max(0, resumableBytes[entry.id] ?? 0), entry.size)
@@ -91,7 +98,9 @@ public struct Preflight {
         for job in jobs where job.id != excluding && job.destinationVolume.id == volumeID
             && [.pending,.queued,.running,.paused,.needsAttention].contains(job.state) {
             let bytes = try remainingWriteBytes(manifest: job.manifest, destination: job.destination,
-                                                resumableBytes: resumablePartialBytes(job: job), checkCancellation: checkCancellation)
+                                                resumableBytes: resumablePartialBytes(job: job),
+                                                prefixOnConflict: job.effectiveCollisionPolicy == .prefix,
+                                                checkCancellation: checkCancellation)
             if bytes > 0 { tasks.append(ReservedTask(id: job.id, name: job.displayName, state: job.state, bytes: bytes)) }
             let (next, overflow) = total.addingReportingOverflow(bytes)
             guard !overflow else { throw CopyProblem.invalid("排队容量超出可计算范围") }; total = next
@@ -102,7 +111,8 @@ public struct Preflight {
         try reservedBreakdown(jobs: jobs, volumeID: volumeID, excluding: excluding, checkCancellation: checkCancellation).bytes
     }
     public func check(manifest: CopyManifest, destination: URL, reservedBytes: Int64 = 0, resumableBytes: [UUID: Int64] = [:],
-                      reservedTasks: [ReservedTask] = [], checkCancellation: () throws -> Void = {}) throws -> PreflightResult {
+                      reservedTasks: [ReservedTask] = [], prefixOnConflict: Bool = false,
+                      checkCancellation: () throws -> Void = {}) throws -> PreflightResult {
         let volume = try inspect(destination)
         var blockers: [String] = []; var conflicts: [String] = []
         do { _ = try PathSafety.directoryWithoutLinks(destination) }
@@ -122,7 +132,9 @@ public struct Preflight {
             catch { blockers.append("无效路径：\(entry.relativePath)"); continue }
             var key = entry.relativePath.precomposedStringWithCanonicalMapping
             if !volume.caseSensitive { key = key.lowercased() }
-            if !names.insert(key).inserted { blockers.append("所选文件的目标路径重名：\(entry.relativePath)") }
+            if !names.insert(key).inserted, !prefixOnConflict {
+                blockers.append("所选文件的目标路径重名：\(entry.relativePath)；选择「同名文件：加来源前缀另存」可以并排保存")
+            }
             if entry.kind == .unsupported { blockers.append("无法复制并校验：\(entry.relativePath)。\(entry.unsupportedReason ?? "此对象不是受支持的普通文件或目录")。可在预览中明确排除此项后继续其他文件。") }
             if let maxSize = volume.maximumFileSize, entry.size > maxSize { blockers.append("超出目标文件系统单文件大小限制：\(entry.relativePath)") }
             let target = destination.appendingPathComponent(entry.relativePath)
