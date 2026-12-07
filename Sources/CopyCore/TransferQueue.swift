@@ -489,7 +489,9 @@ public actor TransferQueue {
             // source volume name (for example "Untitled 1_"). Done after the main pass so the existing
             // file is never touched and a resumed task can reuse its previous prefixed target.
             if mode == .copy, let snapshot = jobs.first(where: { $0.id == id }), snapshot.effectiveCollisionPolicy == .prefix {
-                let conflicts = snapshot.manifest.entries.filter { snapshot.confirmedResult(for: $0.id)?.status == .conflict }
+                let conflicts = snapshot.manifest.entries.filter {
+                    snapshot.confirmedResult(for: $0.id)?.status == .conflict && !Self.isMacMetadata($0.relativePath)
+                }
                 for entry in conflicts {
                     if let interruption = control.interruption {
                         try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
@@ -589,7 +591,14 @@ public actor TransferQueue {
             }
             let message: String?
             if success {
-                message = mode == .verifyOnly ? "重新校验完成：全部文件与来源一致；新报告已生成" : nil
+                let prefixed = job.results.values.filter { $0.status.verified && $0.targetRelativePath != nil }.count
+                if mode == .verifyOnly {
+                    message = "重新校验完成：全部文件与来源一致；新报告已生成"
+                } else if prefixed > 0 {
+                    message = "\(prefixed) 个同名文件已加来源前缀另存，原文件保留。"
+                } else {
+                    message = nil
+                }
             } else {
                 let failed = unverified.filter { job.confirmedResult(for: $0.id)?.status != .conflict }.count
                 let conflicts = unverified.count - failed

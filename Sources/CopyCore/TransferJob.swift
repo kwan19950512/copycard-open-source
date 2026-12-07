@@ -47,7 +47,8 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var completedWithoutVerification: Bool? = nil
     /// Same-name collision handling chosen before the task starts; nil means preserve.
     public var collisionPolicy: CollisionPolicy? = nil
-    public var effectiveCollisionPolicy: CollisionPolicy { collisionPolicy ?? .preserve }
+    /// Default copy/paste behavior: never overwrite, keep both by prefixing the incoming file.
+    public var effectiveCollisionPolicy: CollisionPolicy { collisionPolicy ?? .prefix }
     public func confirmedResult(for id: UUID) -> FileCopyResult? {
         guard let result = results[id] else { return nil }
         if requiresReverification == true {

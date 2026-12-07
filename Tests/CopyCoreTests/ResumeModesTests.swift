@@ -112,6 +112,7 @@ final class ResumeModesTests: XCTestCase {
         let target = job.destination.appendingPathComponent(entry.relativePath)
         try fs.file("target/a/" + entry.relativePath, Data("BBB".utf8))
         var seeded = job
+        seeded.collisionPolicy = .preserve
         seeded.results[entry.id] = FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: "seed")
         try await q.enqueue(seeded); try await q.pause(id: seeded.id)
         return (seeded, target)
@@ -172,7 +173,8 @@ final class ResumeModesTests: XCTestCase {
 
     func testResolveConflictsCompletesAndKeepsTarget() async throws {
         let fs = try TestFiles(), q = try queue(fs)
-        let job = try testJob(fs)
+        var job = try testJob(fs)
+        job.collisionPolicy = .preserve
         try fs.file("target/a/a", Data("target-different".utf8))
         try await q.enqueue(job); try await q.start(ids: [job.id])
         let conflicted = try await finished(q, id: job.id)
@@ -237,6 +239,7 @@ extension ResumeModesTests {
         let entry = try XCTUnwrap(job.manifest.entries.first(where: { $0.kind == .file }))
         try fs.file("target/a/" + entry.relativePath, Data("abc".utf8))
         var seeded = job
+        seeded.collisionPolicy = .preserve
         seeded.results[entry.id] = FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: "seed")
         try await q.enqueue(seeded); try await q.pause(id: seeded.id)
         try await q.finishOnly(id: seeded.id)

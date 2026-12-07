@@ -58,7 +58,7 @@ final class ResumeTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: job.destination.path), [])
     }
     func testChangedDestinationReverified() async throws {
-        let fs = try TestFiles(); var job = try testJob(fs); let q = try queue(fs)
+        let fs = try TestFiles(); var job = try testJob(fs); job.collisionPolicy = .preserve; let q = try queue(fs)
         let entry = job.manifest.entries[0]
         job.results[entry.id] = FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: "44bc2cf5ad770999")
         try fs.file("target/a/a", Data("changed".utf8))

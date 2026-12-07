@@ -304,16 +304,6 @@ extension AppModel {
         guard let queue else { return }
         Task { do { try await queue.setAlgorithm(id: job.id, algorithm: algorithm) } catch { self.error = FileErrorMessage.describe(error) } }
     }
-    func setDraftCollisionPolicy(_ policy: CollisionPolicy) {
-        guard draft != nil, !acceptingDraft else { return }
-        draft?.collisionPolicy = policy
-        for index in additionalDrafts.indices { additionalDrafts[index].collisionPolicy = policy }
-        Task { await refreshDraftPreflight() }
-    }
-    func setJobCollisionPolicy(_ job: TransferJob, _ policy: CollisionPolicy) {
-        guard let queue else { return }
-        Task { do { try await queue.setCollisionPolicy(id: job.id, policy: policy) } catch { self.error = FileErrorMessage.describe(error) } }
-    }
     func setDraftAlgorithm(_ algorithm: HashAlgorithm) {
         guard draft != nil, !acceptingDraft else { return }
         draft?.algorithm = algorithm

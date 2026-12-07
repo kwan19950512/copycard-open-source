@@ -71,7 +71,8 @@ final class SourceSnapshotTests: XCTestCase {
         let fs = try TestFiles(), source = try fs.directory("source"), file = try fs.file("source/a", Data("old".utf8))
         let target = try fs.directory("target"), builder = ManifestBuilder()
         let original = try builder.build([SourceSelection(root: source)])
-        let job = TransferJob(manifest: original, destination: target, destinationVolume: try VolumeInspector().inspect(target))
+        var job = TransferJob(manifest: original, destination: target, destinationVolume: try VolumeInspector().inspect(target))
+        job.collisionPolicy = .preserve
         let q = try TransferQueue(store: JobStore(directory: try fs.directory("state")))
         try await q.enqueue(job); try await q.cancel(id: job.id)
         try Data("new source".utf8).write(to: file)

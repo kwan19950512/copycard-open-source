@@ -30,11 +30,6 @@ struct TransferPreview: View {
                     Text("MD5 · 完整校验").tag(HashAlgorithm.md5)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     .help("加入队列前可以切换校验算法")
-                Picker("", selection: Binding(get: { job.effectiveCollisionPolicy }, set: { app.setDraftCollisionPolicy($0) })) {
-                    Text("同名文件：保留并标记冲突").tag(CollisionPolicy.preserve)
-                    Text("同名文件：加来源前缀另存").tag(CollisionPolicy.prefix)
-                }.pickerStyle(.menu).labelsHidden().fixedSize()
-                    .help("两张卡结构相同时，选择加前缀可以把内容不同的同名文件并排保存，不覆盖原文件")
                 Spacer()
                 Button("更换目标…") { app.changeDraftDestination() }.disabled(app.preparing || app.acceptingDraft)
             }.font(.callout)
@@ -73,10 +68,8 @@ struct TransferPreview: View {
                     ScrollView { Text(check.blockers.joined(separator: "\n")).font(.callout).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 80)
                 }
                 if !check.conflicts.isEmpty {
-                    Text(job.effectiveCollisionPolicy == .prefix
-                         ? "\(check.conflicts.count) 项同名文件内容不同时会加来源前缀另存，原文件不动。"
-                         : "\(check.conflicts.count) 项同名文件会先完整校验；内容不同则留待处理。")
-                        .font(.caption).foregroundStyle(.orange)
+                    Text("\(check.conflicts.count) 项同名文件会先完整校验；内容不同则自动加来源前缀另存，原文件不动。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } else if app.preparing {
                 ProgressView("正在检查空间和路径…").controlSize(.small)

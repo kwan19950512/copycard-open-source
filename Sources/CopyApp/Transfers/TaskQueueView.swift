@@ -164,14 +164,6 @@ private struct TaskRow: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
                         Text("开始在复制前还可以切换").font(.caption2).foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 8) {
-                        Text("同名文件").font(.caption)
-                        Picker("", selection: Binding(get: { job.effectiveCollisionPolicy }, set: { app.setJobCollisionPolicy(job, $0) })) {
-                            Text("保留并标记冲突").tag(CollisionPolicy.preserve)
-                            Text("加来源前缀另存").tag(CollisionPolicy.prefix)
-                        }.pickerStyle(.menu).labelsHidden().fixedSize()
-                        Spacer()
-                    }
                 }
                 ConflictView(job: job, app: app)
                 ForEach(job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status == .existingVerified && job.confirmedResult(for: $0.id)?.message != nil }) { entry in

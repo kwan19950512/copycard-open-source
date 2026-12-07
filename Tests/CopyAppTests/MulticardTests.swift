@@ -105,8 +105,9 @@ final class MulticardTests: XCTestCase {
     @MainActor func testBatchPreviewDetectsCrossCardNameCollisionsAndRetargetsIndividually() async throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         let app = AppModel(storage: root.appendingPathComponent("state")), target = root.appendingPathComponent("target")
-        let a = try await TransferActions().prepare(sources: [root.appendingPathComponent("cardA/DCIM")], destination: target)
-        let b = try await TransferActions().prepare(sources: [root.appendingPathComponent("cardB/DCIM")], destination: target)
+        var a = try await TransferActions().prepare(sources: [root.appendingPathComponent("cardA/DCIM")], destination: target)
+        var b = try await TransferActions().prepare(sources: [root.appendingPathComponent("cardB/DCIM")], destination: target)
+        a.collisionPolicy = .preserve; b.collisionPolicy = .preserve
         app.draft = a; app.additionalDrafts = [b]; await app.refreshDraftPreflight()
         XCTAssertEqual(app.draftPreflight?.canStart, false)
         let other = root.appendingPathComponent("other"); try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
