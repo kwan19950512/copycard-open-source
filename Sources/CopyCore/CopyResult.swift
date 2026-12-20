@@ -12,12 +12,16 @@ public struct FileCopyResult: Codable, Sendable {
     public var temporaryName: String?
     /// Destination-relative path when the file was saved under a different name (collision prefix).
     public var targetRelativePath: String?
+    /// When the current digest was actually computed by reading file content. Quick/record-only
+    /// confirmations keep the original timestamp so reports never imply a fresh hash.
+    public var contentVerifiedAt: Date?
     public var completedAt: Date
     public init(entryID: UUID, status: FileCopyStatus, digest: String? = nil, message: String? = nil,
-                temporaryName: String? = nil, targetRelativePath: String? = nil) {
+                temporaryName: String? = nil, targetRelativePath: String? = nil, contentVerifiedAt: Date? = nil) {
         self.entryID = entryID; self.status = status; self.digest = digest
         self.message = message; self.temporaryName = temporaryName
-        self.targetRelativePath = targetRelativePath; self.completedAt = Date()
+        self.targetRelativePath = targetRelativePath; self.contentVerifiedAt = contentVerifiedAt
+        self.completedAt = Date()
     }
 }
 public enum TransferPhase: String, Codable, Sendable { case copying, verifying, checkingExisting }

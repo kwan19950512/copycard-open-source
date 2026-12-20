@@ -59,6 +59,48 @@ final class MulticardTests: XCTestCase {
         let board = NSPasteboard.withUniqueName(); app.clearCopiedSelection(pasteboard: board); XCTAssertTrue(app.copiedSources.isEmpty)
         try await app.queue?.closeSession()
     }
+    @MainActor func testSubmittingOneBatchAutoSelectsRemainingBatch() async throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        let a = root.appendingPathComponent("cardA"), b = root.appendingPathComponent("cardB"), target = root.appendingPathComponent("target")
+        app.appendCopiedSources([a]); app.appendCopiedSources([b])
+        XCTAssertEqual(app.selectedCopyBatchID, app.copiedBatches.last?.id)
+        app.paste(into: target)
+        for _ in 0..<400 {
+            if !app.preparing && !app.acceptingDraft && app.draft == nil && app.copiedBatches.count == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(app.copiedBatches.count, 1)
+        XCTAssertNotNil(app.selectedCopyBatchID, "the remaining batch must stay selected for the next paste")
+        XCTAssertEqual(app.copiedBatches.first?.id, app.selectedCopyBatchID)
+        app.cancelDraft()
+        app.paste(into: root.appendingPathComponent("target2"))
+        for _ in 0..<400 {
+            if !app.preparing && !app.acceptingDraft && app.draft == nil && app.copiedBatches.isEmpty { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(app.copiedBatches.isEmpty)
+        try await app.queue?.closeSession()
+    }
+    @MainActor func testClearingAndRemovingShelfBatchCanBeUndone() async throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(storage: root.appendingPathComponent("state"))
+        let a = root.appendingPathComponent("cardA"), b = root.appendingPathComponent("cardB")
+        app.appendCopiedSources([a])
+        app.clearCopiedSelection(pasteboard: NSPasteboard.withUniqueName())
+        XCTAssertTrue(app.copiedSources.isEmpty)
+        XCTAssertNotNil(app.notice)
+        XCTAssertTrue(app.undoPendingCopy())
+        XCTAssertEqual(app.copiedSources, [a])
+        app.appendCopiedSources([b])
+        XCTAssertEqual(app.copiedBatches.count, 2)
+        let removed = try XCTUnwrap(app.copiedBatches.last)
+        app.removeCopyBatch(removed.id)
+        XCTAssertEqual(app.copiedSources, [a])
+        XCTAssertTrue(app.undoPendingCopy())
+        XCTAssertEqual(Set(app.copiedSources), [a, b])
+        try await app.queue?.closeSession()
+    }
     @MainActor func testNewSourcePreservesUnconfirmedPreviewAndConfirmedQueue() async throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         let app = AppModel(storage: root.appendingPathComponent("state")), a = root.appendingPathComponent("cardA"), b = root.appendingPathComponent("cardB"), target = root.appendingPathComponent("target")

@@ -22,6 +22,13 @@ public struct ReportWriter {
                 rebased.relativePath = String(entry.relativePath.dropFirst(rootName.count + 1))
                 return rebased
             }
+            mhlJob.results = job.results.mapValues { result in
+                var rebased = result
+                if let target = result.targetRelativePath, target.hasPrefix(rootName + "/") {
+                    rebased.targetRelativePath = String(target.dropFirst(rootName.count + 1))
+                }
+                return rebased
+            }
         }
         let prefix = "CopyCard-" + job.id.uuidString + "-" + UUID().uuidString
         let summaryName = prefix + ".txt"; let detailName = prefix + ".json"; let mhlName = prefix + ".mhl"

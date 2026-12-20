@@ -15,8 +15,13 @@ public struct QueueOverview: Sendable {
         let done = visible.reduce(0.0) { value, job in
             let work = max(1, Double(job.manifest.totalBytes) * 2)
             if job.state == .completed { return value + work }
-            let verified = job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status.verified == true }.reduce(0.0) { $0 + Double($1.size) * 2 }
-            let current = snapshot.progress[job.id]?.jobWorkCompleted ?? verified
+            let current: Double
+            if let progress = snapshot.progress[job.id] {
+                current = progress.jobWorkCompleted
+            } else {
+                let verified = job.manifest.entries.filter { job.confirmedResult(for: $0.id)?.status.verified == true }.reduce(0.0) { $0 + Double($1.size) * 2 }
+                current = verified
+            }
             return value + min(work * 0.99, max(0, current))
         }
         fraction = total > 0 ? min(1, done / total) : 0

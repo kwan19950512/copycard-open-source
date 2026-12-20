@@ -4,14 +4,33 @@ import CopyCore
 
 struct NavyActionStyle: ButtonStyle {
     var primary = false
-    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
+        NavyActionBody(configuration: configuration, primary: primary)
+    }
+}
+
+private struct NavyActionBody: View {
+    let configuration: ButtonStyleConfiguration
+    let primary: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    var body: some View {
         configuration.label.font(.callout.weight(.medium))
             .padding(.horizontal, 12).padding(.vertical, 7)
             .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.4))
-            .background(primary && enabled ? Color(red: 0.06, green: 0.42, blue: 0.82) : Color.white.opacity(enabled ? 0.09 : 0.035), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(primary ? 0.08 : 0.10)))
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .background(
+                primary && enabled
+                    ? Color(red: 0.06, green: 0.42, blue: 0.82).opacity(hovering ? 1 : 0.94)
+                    : Color.white.opacity(enabled ? (hovering ? 0.14 : 0.09) : 0.035),
+                in: RoundedRectangle(cornerRadius: 7)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(primary ? 0.08 : (hovering ? 0.18 : 0.10))))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: hovering)
+            .animation(Motion.resolve(Motion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .onHover { hovering = $0 }
     }
 }
 
@@ -19,27 +38,14 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var app: AppModel
     @ObservedObject private var registry: WindowRegistry
+    @State private var queueWasExpanded = false
     init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        GeometryReader { geometry in
         VStack(spacing: 0) {
-            if let error = app.error {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(error).font(.callout).lineLimit(4).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).help(error)
-                    Button { app.error = nil } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
-                }
-                .padding(10)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35)))
-                .padding(.horizontal, 10).padding(.top, 8)
-            }
             HSplitView {
                 BrowserView(browser: workspace.left, app: app)
-                if !app.copiedSources.isEmpty {
-                    CopyShelfView(app: app).frame(minWidth: 240, idealWidth: 280, maxWidth: 340)
-                }
             }.frame(maxHeight: .infinity)
             Divider()
             if app.preparing && app.draft == nil {
@@ -49,17 +55,79 @@ struct WorkspaceView: View {
                     Button("取消准备") { app.cancelDraft() }.keyboardShortcut(.cancelAction)
                 }.padding(12)
             }
-            if let job = app.draft { TransferPreview(job: job, app: app) }
-            TaskQueueView(app: app)
+            Group {
+                if let job = app.draft {
+                    TransferPreview(job: job, app: app, compact: geometry.size.height < 620)
+                        .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+                } else if !app.copiedBatches.isEmpty {
+                    PendingCopyStrip(app: app)
+                        .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+                }
+            }
+            .animation(Motion.resolve(Motion.panel, reduceMotion: reduceMotion), value: app.draft?.id)
+            .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.copiedBatches.isEmpty)
+            .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.notice)
+            if let notice = app.notice {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(notice).font(.callout)
+                    Spacer()
+                    if !app.undoCopyBatches.isEmpty {
+                        Button("撤销") { app.undoPendingCopy() }.buttonStyle(.link)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color(red: 0.055, green: 0.085, blue: 0.14))
+                .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+                .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.notice)
+            }
+            TaskQueueView(app: app, maxListHeight: min(310, max(140, geometry.size.height * 0.36)))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         .preferredColorScheme(.dark)
         .background(LinearGradient(colors: [Color(red: 0.035, green: 0.09, blue: 0.18), Color(red: 0.025, green: 0.035, blue: 0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .overlay(alignment: .top) {
+            if let error = app.error {
+                ErrorBanner(message: error) { app.error = nil }
+                    .padding(.horizontal, 16).padding(.top, 122)
+                    .transition(Motion.slideIn(.top, reduceMotion: reduceMotion))
+            }
+        }
+        .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.error)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             app.refreshClipboardSelection()
             app.refreshDiskCapacity()
             app.recheckDraftSpaceIfNeeded()
         }
+        .onChange(of: app.draft?.id) { _, id in
+            if id != nil {
+                queueWasExpanded = app.queueExpanded
+                if geometry.size.height < 700 { app.queueExpanded = false }
+            } else if queueWasExpanded {
+                app.queueExpanded = true
+                queueWasExpanded = false
+            }
+        }
+        }
+    }
+}
+
+private struct ErrorBanner: View {
+    let message: String
+    let dismiss: () -> Void
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            Text(message).font(.callout).lineLimit(4).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).help(message)
+            Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
+        }
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.45)))
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        .frame(maxWidth: 720)
     }
 }
 
@@ -73,31 +141,43 @@ struct BrowserView: View {
     @State private var aiReview: AIReviewModel?
     @State private var preparingAI = false
     @StateObject private var tree = DirectoryTreeModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HSplitView {
             List {
+                Section("设备与储存卡") {
+                    ForEach(volumes, id: \.self) { volume in
+                        HStack {
+                            sidebar(volume.path == "/" ? "系统磁盘" : volume.lastPathComponent, "externaldrive", volume)
+                            if (try? volume.resourceValues(forKeys: [.volumeIsEjectableKey]).volumeIsEjectable) == true {
+                                let inUse = volumeInUse(volume)
+                                Button { app.eject(volume) } label: {
+                                    Image(systemName: "eject")
+                                        .overlay(alignment: .topTrailing) {
+                                            if inUse { Circle().fill(Color.orange).frame(width: 4, height: 4).offset(x: 2, y: -1) }
+                                        }
+                                }
+                                    .buttonStyle(.borderless)
+                                    .disabled(inUse)
+                                    .help(inUse ? "有任务正在使用这个储存卡，完成或取消后再推出" : "推出")
+                            }
+                        }
+                    }
+                }
                 Section("常用位置") {
                     sidebar("个人文件夹", "house", FileManager.default.homeDirectoryForCurrentUser)
                     sidebar("桌面", "desktopcomputer", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"))
                     sidebar("文稿", "doc", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents"))
                     sidebar("下载", "arrow.down.circle", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
+                }
+                if showRecentLocations, !app.recent.isEmpty {
+                    Section("最近位置") { ForEach(app.recent, id: \.self) { sidebar($0.lastPathComponent, "clock", $0) } }
+                }
+                Section {
                     Button { chooseLocation() } label: {
                         Label("选择其他位置…", systemImage: "folder")
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                }
-                Section("设备") {
-                    ForEach(volumes, id: \.self) { volume in
-                        HStack {
-                            sidebar(volume.path == "/" ? "系统磁盘" : volume.lastPathComponent, "externaldrive", volume)
-                            if (try? volume.resourceValues(forKeys: [.volumeIsEjectableKey]).volumeIsEjectable) == true {
-                                Button { app.eject(volume) } label: { Image(systemName: "eject") }.buttonStyle(.borderless).help("手动推出")
-                            }
-                        }
-                    }
-                }
-                if showRecentLocations, !app.recent.isEmpty {
-                    Section("最近位置") { ForEach(app.recent, id: \.self) { sidebar($0.lastPathComponent, "clock", $0) } }
                 }
             }.listStyle(.sidebar).scrollContentBackground(.hidden).frame(minWidth: 175, idealWidth: 205, maxWidth: 235, maxHeight: .infinity)
                 .background(Color(red: 0.055, green: 0.085, blue: 0.14))
@@ -107,11 +187,6 @@ struct BrowserView: View {
                     Button { browser.forward() } label: { Image(systemName: "chevron.right") }.help("前进")
                     Button { browser.navigate(browser.location.deletingLastPathComponent()) } label: { Image(systemName: "arrow.up") }.help("上一级")
                     BrowserPathBar(browser: browser, app: app).frame(minWidth: 100, maxWidth: .infinity)
-                    if !app.copiedSources.isEmpty {
-                        Text(browser.location.lastPathComponent.isEmpty ? "/" : browser.location.lastPathComponent)
-                            .font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: 110).help(browser.location.path)
-                    }
                     Picker("视图", selection: $browser.mode) {
                         Image(systemName: "square.grid.2x2").tag(BrowserMode.icons)
                         Image(systemName: "list.bullet").tag(BrowserMode.list)
@@ -119,27 +194,31 @@ struct BrowserView: View {
                     }.pickerStyle(.segmented).frame(width: 115).labelsHidden()
                     BrowserSortMenu(browser: browser)
                     Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    AIEntryButton(browser: browser, app: app, review: $aiReview, preparing: $preparingAI)
                 }.buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 7).background(Color(red: 0.055, green: 0.085, blue: 0.14))
                 HStack {
                         Button { app.copySelection(browser) } label: { Label("复制所选", systemImage: "doc.on.doc") }
                             .buttonStyle(NavyActionStyle()).disabled(browser.selected.isEmpty || app.acceptingDraft)
                             .help("追加到多卡待拷贝清单（⌘C），不替换已有来源")
                         Button { app.paste(into: browser.location) } label: { Label("粘贴到这里", systemImage: "doc.on.clipboard") }
-                            .buttonStyle(NavyActionStyle(primary: true)).disabled(app.hasDraftActivity)
-                            .help("检查后加入待开始队列，不立即写入（⌘V）")
-                        if let batch = app.copiedBatches.first(where: { $0.id == app.selectedCopyBatchID }) {
+                            .buttonStyle(NavyActionStyle(primary: true)).disabled(app.hasDraftActivity || app.copiedBatches.isEmpty)
+                            .help(app.copiedBatches.isEmpty ? "先在来源选中文件并点「复制所选」" : "检查后加入待开始队列（⌘V）")
+                        if app.copiedBatches.count > 1,
+                           let batch = app.copiedBatches.first(where: { $0.id == app.selectedCopyBatchID }) {
                             Text("当前批次：\(batch.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Button { createFolder() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
                             .buttonStyle(NavyActionStyle())
                             .keyboardShortcut("n", modifiers: [.command, .shift])
                         Spacer(minLength: 0)
-                        Menu("更多") {
+                        Menu {
                             Button("选择目标拷贝…") { chooseDestination() }.disabled(browser.selected.isEmpty || app.hasDraftActivity)
                             Button("拷贝当前文件夹…") { chooseDestination(currentFolder: true) }.disabled(app.hasDraftActivity)
                             Button("全选") { browser.select(Set(browser.items.map(\.url))) }
-                        }.fixedSize()
+                        } label: { Label("更多", systemImage: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                        if app.aiService.configured {
+                            AIEntryButton(browser: browser, app: app, review: $aiReview, preparing: $preparingAI)
+                        }
                 }.controlSize(.regular).padding(.horizontal, 14).padding(.vertical, 9)
                     .background(Color(red: 0.045, green: 0.07, blue: 0.115))
                 Divider()
@@ -157,7 +236,11 @@ struct BrowserView: View {
                     } else if browser.mode == .list {
                         FileListBrowser(browser: browser, app: app, onNewFolder: { createFolder() })
                     } else { ColumnBrowser(browser: browser, app: app, onNewFolder: { createFolder() }) }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .id(browser.mode)
+                .transition(.opacity)
+                .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: browser.mode)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 Divider()
                 HStack {
                     Text(browser.selected.isEmpty ? "\(browser.items.count) 项" : "已选 \(browser.selectionCount) 项 · \(browser.selectionStatisticsFailed ? "无法统计大小" : bytesLabel(browser.selectionBytes))")
@@ -174,17 +257,20 @@ struct BrowserView: View {
             forwardRevealError(error)
         }
         .sheet(item: $aiReview) { AIReviewView(model: $0, app: app) }
+        .onReceive(NotificationCenter.default.publisher(for: .copyCardAIConfigurationChanged)) { _ in app.aiService.refresh() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reloadVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reloadVolumes(); browser.refresh() }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor, lineWidth: 3).padding(8)
+                    .transition(.opacity)
                     .overlay(alignment: .top) {
                         Text("松开后定位文件或文件夹，不会开始拷贝")
                             .font(.callout.weight(.semibold)).padding(10).background(.regularMaterial, in: Capsule()).padding(18)
                     }.allowsHitTesting(false)
             }
         }
+        .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: dropTargeted)
         .onDrop(of: ["public.file-url"], isTargeted: $dropTargeted) { providers in
             browser.beginNewDrop()
             let revision = browser.interactionRevision
@@ -237,6 +323,18 @@ struct BrowserView: View {
         app.chooseFolder(message: "选择目标文件夹。随后会显示路径与容量预览。", createDirectories: true) { destination in
             guard let destination else { return }
             app.prepare(sources: sources, destination: destination)
+        }
+    }
+    private func volumeInUse(_ volume: URL) -> Bool {
+        let root = volume.standardizedFileURL.path
+        return app.snapshot.jobs.contains { job in
+            guard [.running, .queued, .paused, .needsAttention].contains(job.state) else { return false }
+            let destination = job.destination.standardizedFileURL.path
+            if destination == root || destination.hasPrefix(root.hasSuffix("/") ? root : root + "/") { return true }
+            return job.manifest.selections.contains { selection in
+                let source = selection.root.standardizedFileURL.path
+                return source == root || source.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+            }
         }
     }
     private func reloadVolumes() { volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [] }

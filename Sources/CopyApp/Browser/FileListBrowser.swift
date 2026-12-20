@@ -17,6 +17,7 @@ struct FileListBrowser: View {
     @ObservedObject var app: AppModel
     var onNewFolder: () -> Void = {}
     @State private var sortOrder = [KeyPathComparator(\BrowserItem.name)]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let pendingPaths = app.pendingCopyPaths
         let dayTints = DayTintPalette(items: browser.items)
@@ -28,6 +29,7 @@ struct FileListBrowser: View {
                         Text(item.name).lineLimit(1)
                         if pendingPaths.contains(item.url.standardizedFileURL.path) { PendingCopyBadge() }
                     }.frame(maxWidth: .infinity, alignment: .leading).background(dayTints.fill(for: item))
+                        .animation(Motion.resolve(Motion.selection, reduceMotion: reduceMotion), value: pendingPaths.contains(item.url.standardizedFileURL.path))
                 }.width(min: 140, ideal: 200)
                 TableColumn("大小", value: \.sortSize) { item in
                     Text(item.sizeFailed ? "无法统计" : bytesLabel(item.measuredBytes)).foregroundStyle(.secondary)
@@ -47,6 +49,15 @@ struct FileListBrowser: View {
                 }.width(min: 110, ideal: 125)
             }
             .scrollContentBackground(.hidden)
+            .overlay {
+                if browser.items.isEmpty {
+                    if browser.loading { ProgressView("正在读取…").controlSize(.small).allowsHitTesting(false) }
+                    else {
+                        ContentUnavailableView("此文件夹为空", systemImage: "folder", description: Text("选择其他位置，或把文件、文件夹拖入窗口定位"))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
             .help("列表底色按修改日期分组：同一天的文件颜色相同，仅在有多个日期时显示")
             .background(Color(red: 0.035, green: 0.055, blue: 0.09))
             .contextMenu(forSelectionType: URL.self) { urls in

@@ -26,6 +26,29 @@ import CopyCore
         #endif
         AppModel.shared.openWindow(location: startLocation); AppModel.shared.installKeyboardCommands(); NSApp.activate(ignoringOtherApps: true)
         #if DEBUG
+        // Isolated QA fixtures for visual verification of transient panels.
+        if Bundle.main.bundleIdentifier != "local.copycard.app" {
+            let env = ProcessInfo.processInfo.environment
+            if env["COPYCARD_UI_EXPAND_QUEUE"] == "1" { AppModel.shared.queueExpanded = true }
+            if let path = env["COPYCARD_UI_COPY_SOURCE"] {
+                AppModel.shared.appendCopiedSources([URL(fileURLWithPath: path)])
+            }
+            if let source = env["COPYCARD_UI_PREVIEW_SOURCE"], let destination = env["COPYCARD_UI_PREVIEW_DEST"] {
+                AppModel.shared.prepare(sources: [URL(fileURLWithPath: source)], destination: URL(fileURLWithPath: destination))
+            }
+            if let message = env["COPYCARD_UI_ERROR"] { AppModel.shared.error = message }
+            if let width = Double(env["COPYCARD_UI_WIDTH"] ?? ""), let height = Double(env["COPYCARD_UI_HEIGHT"] ?? ""),
+               let window = NSApp.windows.first(where: { $0.isVisible }) {
+                window.setContentSize(NSSize(width: width, height: height))
+            }
+            if env["COPYCARD_UI_SETTINGS"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                }
+            }
+        }
+        #endif
+        #if DEBUG
         // Explicit isolated UI fixture; this invokes the same reveal path without simulating a Finder drop.
         if Bundle.main.bundleIdentifier != "local.copycard.app",
            let path = ProcessInfo.processInfo.environment["COPYCARD_UI_REVEAL_FIXTURE"] {

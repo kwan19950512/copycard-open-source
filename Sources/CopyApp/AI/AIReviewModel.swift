@@ -76,7 +76,9 @@ import CopyCore
                 var summary: [String] = []
                 for job in jobs {
                     let check = try Preflight().check(manifest: job.manifest, destination: job.destination, reservedBytes: reserved,
-                                          prefixOnConflict: job.effectiveCollisionPolicy == .prefix)
+                                          prefixOnConflict: job.effectiveCollisionPolicy == .prefix,
+                                          verifiedEntryIDs: job.confirmedVerifiedEntryIDs,
+                                          verifiedTargetPaths: job.verifiedTargetPaths)
                     guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
                     summary.append("\(job.destination.path)：\(job.manifest.fileCount) 个文件，\(ByteCountFormatter.string(fromByteCount: job.manifest.totalBytes, countStyle: .file))，\(check.conflicts.count) 项同名；预计剩余 \(ByteCountFormatter.string(fromByteCount: check.projectedFree ?? 0, countStyle: .file))")
                     reserved += try Preflight.remainingWriteBytes(manifest: job.manifest, destination: job.destination)

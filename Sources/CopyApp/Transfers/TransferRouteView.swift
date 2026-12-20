@@ -35,3 +35,23 @@ struct TransferRouteView: View {
             .background(color.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
+
+/// One compact line for task cards; the full endpoint cards are reserved for the copy preview.
+struct CompactRouteView: View {
+    let job: TransferJob
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder.fill").foregroundStyle(.blue.opacity(0.85))
+            Text(sourceTitle).lineLimit(1)
+            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+            Image(systemName: "externaldrive.fill").foregroundStyle(.teal.opacity(0.9))
+            Text(job.destination.lastPathComponent.isEmpty ? job.destination.path : job.destination.lastPathComponent).lineLimit(1)
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .help(job.manifest.selections.map { $0.root.path }.joined(separator: "\n") + "\n→ " + job.destination.path)
+    }
+    private var sourceTitle: String {
+        let names = job.manifest.selections.map { $0.root.lastPathComponent }
+        return names.count > 1 ? "\(names[0]) 等 \(names.count) 项" : (names.first ?? "未选择来源")
+    }
+}

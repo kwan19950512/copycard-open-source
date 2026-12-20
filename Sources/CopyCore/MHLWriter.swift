@@ -21,7 +21,7 @@ public enum MHLWriter {
             hash.addChild(XMLElement(name: "size", stringValue: String(entry.size)))
             hash.addChild(XMLElement(name: "lastmodificationdate", stringValue: date.string(from: Date(timeIntervalSince1970: Double(entry.fingerprint.modifiedSeconds)))))
             hash.addChild(XMLElement(name: job.algorithm == .xxh64 ? "xxhash64be" : "md5", stringValue: digest))
-            hash.addChild(XMLElement(name: "hashdate", stringValue: date.string(from: result.completedAt)))
+            hash.addChild(XMLElement(name: "hashdate", stringValue: date.string(from: result.contentVerifiedAt ?? result.completedAt)))
             root.addChild(hash)
         }
         let document = XMLDocument(rootElement: root); document.version = "1.0"; document.characterEncoding = "UTF-8"

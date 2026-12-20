@@ -38,7 +38,9 @@ public struct AIProposal: Codable, Sendable {
         return groups.map { group in
             var subset = manifest
             subset.entries = manifest.entries.filter { group.entries.contains($0.id) }
-            return TransferJob(manifest: subset, destination: destination.appendingPathComponent(group.folder), destinationVolume: volume, algorithm: algorithm)
+            var job = TransferJob(manifest: subset, destination: destination.appendingPathComponent(group.folder), destinationVolume: volume, algorithm: algorithm)
+            job.adoptsSourceAdditions = false
+            return job
         }
     }
 }

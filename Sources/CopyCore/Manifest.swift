@@ -27,13 +27,41 @@ public struct ManifestEntry: Codable, Identifiable, Sendable {
 }
 public struct CopyManifest: Codable, Sendable {
     public var selections: [SourceSelection]
-    public var entries: [ManifestEntry]
+    public var entries: [ManifestEntry] { didSet { recomputeStats() } }
     public var volumes: [VolumeInfo]
+    /// Cached totals: these are read in every progress tick and row render; recomputing them by
+    /// walking 44k entries each time caused the only measurable UI hot path in large jobs.
+    public private(set) var totalBytes: Int64
+    public private(set) var fileCount: Int
+    private enum CodingKeys: String, CodingKey { case selections, entries, volumes }
     public init(selections: [SourceSelection], entries: [ManifestEntry], volumes: [VolumeInfo]) {
         self.selections = selections; self.entries = entries; self.volumes = volumes
+        let stats = Self.stats(entries)
+        totalBytes = stats.bytes; fileCount = stats.files
     }
-    public var totalBytes: Int64 { entries.reduce(0) { $0 + $1.size } }
-    public var fileCount: Int { entries.filter { $0.kind == .file }.count }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        selections = try container.decode([SourceSelection].self, forKey: .selections)
+        entries = try container.decode([ManifestEntry].self, forKey: .entries)
+        volumes = try container.decode([VolumeInfo].self, forKey: .volumes)
+        let stats = Self.stats(entries)
+        totalBytes = stats.bytes; fileCount = stats.files
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(selections, forKey: .selections)
+        try container.encode(entries, forKey: .entries)
+        try container.encode(volumes, forKey: .volumes)
+    }
+    private static func stats(_ entries: [ManifestEntry]) -> (bytes: Int64, files: Int) {
+        var bytes: Int64 = 0, files = 0
+        for entry in entries where entry.kind == .file { files += 1; bytes += entry.size }
+        return (bytes, files)
+    }
+    private mutating func recomputeStats() {
+        let stats = Self.stats(entries)
+        totalBytes = stats.bytes; fileCount = stats.files
+    }
 }
 public enum CopyProblem: Error, LocalizedError, Equatable {
     case invalid(String)

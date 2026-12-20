@@ -47,6 +47,8 @@ public struct TransferJob: Codable, Identifiable, Sendable {
     public var completedWithoutVerification: Bool? = nil
     /// Same-name collision handling chosen before the task starts; nil means preserve.
     public var collisionPolicy: CollisionPolicy? = nil
+    /// False for AI-grouped jobs whose confirmed scope must not expand when new source files appear.
+    public var adoptsSourceAdditions: Bool? = nil
     /// Default copy/paste behavior: never overwrite, keep both by prefixing the incoming file.
     public var effectiveCollisionPolicy: CollisionPolicy { collisionPolicy ?? .prefix }
     public func confirmedResult(for id: UUID) -> FileCopyResult? {
@@ -57,8 +59,23 @@ public struct TransferJob: Codable, Identifiable, Sendable {
         return result
     }
     public var excludedCount: Int { excludedEntries?.count ?? 0 }
+    /// Entries with a verified result. Used only for space reservation: preflight still checks that the
+    /// target exists (and counts a full write when it is missing), so historical-but-verified records are safe.
+    public var confirmedVerifiedEntryIDs: Set<UUID> {
+        Set(verifiedTargetPaths.keys)
+    }
+    /// Verified entries mapped to the destination-relative path that actually holds their target
+    /// (prefixed copies included), used by preflight to avoid reserving space twice.
+    public var verifiedTargetPaths: [UUID: String] {
+        var result: [UUID: String] = [:]
+        for entry in manifest.entries {
+            guard let copy = results[entry.id], copy.status.verified else { continue }
+            result[entry.id] = copy.targetRelativePath ?? entry.relativePath
+        }
+        return result
+    }
     public var completionLabel: String {
-        return excludedCount == 0 ? "本次所选文件已复制并校验通过" : "本次复制范围已校验通过；另有 \(excludedCount) 项由你排除，未复制、未校验"
+        return excludedCount == 0 ? "本次所选文件已完整校验通过" : "本次所选文件已完整校验；另有 \(excludedCount) 项跳过，未复制、未校验"
     }
     public mutating func excludeUnsupportedEntries() throws {
         let unsupported = manifest.entries.filter { $0.kind == .unsupported }

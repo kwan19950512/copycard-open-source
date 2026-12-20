@@ -53,6 +53,7 @@ struct BrowserItem: Identifiable, Hashable {
     private var folderSizeTask: Task<Void, Never>?
     private var revealAfterRefresh: [URL]?
     @Published var revealedURL: URL?
+    @Published var loading = false
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
     private let directoryReader: @Sendable (URL) throws -> [BrowserItem]
@@ -100,13 +101,13 @@ struct BrowserItem: Identifiable, Hashable {
         return parent == directory || parent.resolvingSymlinksInPath() == directory.resolvingSymlinksInPath()
     }
     func refresh() {
-        let url = location; let token = UUID(); navigationToken = token; error = nil
+        let url = location; let token = UUID(); navigationToken = token; error = nil; loading = true
         Task {
             do {
                 let reader = directoryReader
                 let result = try await Task.detached { try reader(url) }.value
                 guard navigationToken == token else { return }
-                items = result
+                items = result; loading = false
                 resort(); measureFolderSizesIfNeeded()
                 if let reveals = revealAfterRefresh {
                     revealAfterRefresh = nil
@@ -127,7 +128,7 @@ struct BrowserItem: Identifiable, Hashable {
                 freeBytes = [volume.immediateFree, volume.importantCapacity].compactMap { $0 }.max()
             } catch {
                 guard navigationToken == token else { return }
-                self.error = Self.readable(error); items = []; freeBytes = nil
+                self.error = Self.readable(error); items = []; freeBytes = nil; loading = false
             }
         }
     }

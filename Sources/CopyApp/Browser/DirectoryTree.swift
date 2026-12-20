@@ -52,12 +52,15 @@ struct DirectoryTreeRow: View {
     @ObservedObject var tree: DirectoryTreeModel
     @ObservedObject var browser: BrowserModel
     let app: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Button { tree.toggle(url) } label: {
-                    Image(systemName: tree.expanded.contains(url) ? "chevron.down" : "chevron.right")
+                    Image(systemName: reduceMotion ? (tree.expanded.contains(url) ? "chevron.down" : "chevron.right") : "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 30).contentShape(Rectangle())
+                        .rotationEffect(.degrees(reduceMotion ? 0 : (tree.expanded.contains(url) ? 90 : 0)))
+                        .animation(Motion.optional(Motion.micro, reduceMotion: reduceMotion), value: tree.expanded.contains(url))
                 }.buttonStyle(.plain).help("展开 / 收起目录，不切换当前文件夹")
                     .accessibilityLabel(tree.expanded.contains(url) ? "收起目录" : "展开目录")
                 Button { browser.navigate(url); app.remember(url) } label: {
@@ -66,6 +69,7 @@ struct DirectoryTreeRow: View {
                 }.buttonStyle(.plain)
             }.padding(.leading, CGFloat(depth) * 13)
                 .background(browser.location.standardizedFileURL == url.standardizedFileURL ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: browser.location.standardizedFileURL == url.standardizedFileURL)
                 .contextMenu {
                     Button("粘贴到此文件夹") { app.paste(into: url) }.disabled(app.hasDraftActivity)
                     Button("在访达打开") { NSWorkspace.shared.open(url) }

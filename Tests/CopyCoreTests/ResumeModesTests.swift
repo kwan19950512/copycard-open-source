@@ -13,6 +13,55 @@ final class ResumeModesTests: XCTestCase {
         throw CopyProblem.invalid("测试任务未在时限内完成")
     }
 
+    func testQuickResumeAppliesPrefixToNewConflicts() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let job = try testJob(fs)
+        try fs.file("target/a/a", Data("target-different".utf8))
+        try await q.enqueue(job); try await q.pause(id: job.id)
+        try await q.start(ids: [job.id], skipVerified: true)
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed, "resume must use the same auto-prefix collision handling as a fresh copy")
+        let names = try FileManager.default.contentsOfDirectory(atPath: done.destination.path)
+        XCTAssertTrue(names.contains("a"))
+        XCTAssertFalse(names.filter { $0 != "a" && $0.hasSuffix("a") }.isEmpty, "\(names)")
+        XCTAssertEqual(try Data(contentsOf: done.destination.appendingPathComponent("a")), Data("target-different".utf8))
+        try await q.closeSession()
+    }
+    func testManualRescanKeepsFixedGroupScope() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let root = try fs.directory("source/dir")
+        try fs.file("source/dir/a", Data("a".utf8)); try fs.file("source/dir/other-group", Data("b".utf8))
+        var full = try ManifestBuilder().build([SourceSelection(root: root)])
+        full.volumes = [testVolume(fs, devices: ["reader"])]
+        var job = TransferJob(manifest: full, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        job.manifest.entries = full.entries.filter { $0.relativePath == "dir" || $0.relativePath == "dir/a" }
+        job.adoptsSourceAdditions = false
+        try await q.enqueue(job); try await q.cancel(id: job.id)
+        let plan = try RescanPlan(job: job, scanned: full)
+        try await q.applyRescan(id: job.id, plan: plan)
+        let snapshot = await q.snapshot()
+        let updated = try XCTUnwrap(snapshot.jobs.first)
+        XCTAssertEqual(Set(updated.manifest.entries.map(\.relativePath)), ["dir", "dir/a"])
+        XCTAssertFalse(updated.manifest.entries.contains { $0.relativePath == "dir/other-group" })
+        try await q.closeSession()
+    }
+    func testGroupedJobDoesNotAdoptNewSourceFiles() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let root = try fs.directory("source/dir")
+        try fs.file("source/dir/a", Data("a".utf8))
+        var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+        manifest.volumes = [testVolume(fs, devices: ["reader"])]
+        var job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        job.adoptsSourceAdditions = false
+        try await q.enqueue(job)
+        _ = try fs.file("source/dir/other-group.mp4")
+        try await q.start(ids: [job.id])
+        let done = try await finished(q, id: job.id)
+        XCTAssertEqual(done.state, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: done.destination.appendingPathComponent("dir/other-group.mp4").path),
+                       "AI-grouped jobs must keep their confirmed scope")
+        try await q.closeSession()
+    }
     func testOneBatchTwoCardsSameStructureWithPrefixPolicies() async throws {
         let fs = try TestFiles(), q = try queue(fs)
         func makeJob(_ source: String, _ data: Data) throws -> TransferJob {
@@ -63,7 +112,8 @@ final class ResumeModesTests: XCTestCase {
         XCTAssertTrue(targetPath.contains("卡B_"), targetPath)
         XCTAssertEqual(try Data(contentsOf: doneB.destination.appendingPathComponent(targetPath)), Data("second".utf8))
         let mhl = try String(contentsOf: try XCTUnwrap(doneB.reportPaths.first { $0.pathExtension == "mhl" }))
-        XCTAssertTrue(mhl.contains(targetPath))
+        XCTAssertTrue(mhl.contains("卡B_a"), "MHL paths are rebased inside the single-folder report directory")
+        XCTAssertFalse(mhl.contains("dir/卡B_a"))
         // A full re-check must follow the recorded prefixed target instead of conflicting again.
         try await q.reverify(id: second.id)
         let reverified = try await finished(q, id: second.id)

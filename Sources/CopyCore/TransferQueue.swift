@@ -84,14 +84,21 @@ public actor TransferQueue {
             let peers = batch.filter { $0.destination != destination && $0.destinationVolume.id == volume.id }
             var reserved = try Preflight.reservedBytes(jobs: existing, volumeID: volume.id)
             for peer in peers {
-                let (sum, overflow) = reserved.addingReportingOverflow(try Preflight.remainingWriteBytes(manifest: peer.manifest, destination: peer.destination, prefixOnConflict: peer.effectiveCollisionPolicy == .prefix))
+                let (sum, overflow) = reserved.addingReportingOverflow(try Preflight.remainingWriteBytes(manifest: peer.manifest, destination: peer.destination,
+                                                                                                         prefixOnConflict: peer.effectiveCollisionPolicy == .prefix,
+                                                                                                         verifiedEntryIDs: peer.confirmedVerifiedEntryIDs,
+                                                                                                         verifiedTargetPaths: peer.verifiedTargetPaths))
                 guard !overflow else { throw CopyProblem.invalid("批次容量超出可计算范围") }; reserved = sum
             }
             let manifest = CopyManifest(selections: group.flatMap { $0.manifest.selections }, entries: group.flatMap { $0.manifest.entries }, volumes: group.flatMap { $0.manifest.volumes })
             var resumable: [UUID: Int64] = [:]
             for job in group { resumable.merge(Preflight.resumablePartialBytes(job: job)) { max($0, $1) } }
             let prefixOnConflict = group.contains { $0.effectiveCollisionPolicy == .prefix }
-            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved, resumableBytes: resumable, prefixOnConflict: prefixOnConflict)
+            let verified = Set(group.flatMap { $0.confirmedVerifiedEntryIDs })
+            var verifiedTargets: [UUID: String] = [:]
+            for job in group { for (key, value) in job.verifiedTargetPaths { verifiedTargets[key] = value } }
+            let check = try Preflight(inspect: inspect).check(manifest: manifest, destination: destination, reservedBytes: reserved, resumableBytes: resumable,
+                                                              prefixOnConflict: prefixOnConflict, verifiedEntryIDs: verified, verifiedTargetPaths: verifiedTargets)
             guard check.canStart else { throw CopyProblem.invalid(check.blockers.joined(separator: "；")) }
         }
     }
@@ -204,8 +211,14 @@ public actor TransferQueue {
         try previous.destinationAnchor?.validate()
         guard previous.destinationAnchor != nil else { throw CopyProblem.invalid("任务缺少目标目录身份，请重新选择目标") }
         var updated = previous
-        updated.manifest = plan.manifest
-        let retained = Set(plan.manifest.entries.map(\.id))
+        var nextManifest = plan.manifest
+        if previous.adoptsSourceAdditions == false {
+            // AI-grouped jobs keep their confirmed folder scope even after a manual rescan.
+            let allowed = Set(previous.manifest.entries.map { $0.sourceURL.standardizedFileURL.path + "\0" + $0.relativePath })
+            nextManifest.entries = nextManifest.entries.filter { allowed.contains($0.sourceURL.standardizedFileURL.path + "\0" + $0.relativePath) }
+        }
+        updated.manifest = nextManifest
+        let retained = Set(nextManifest.entries.map(\.id))
         updated.results = previous.results.filter { retained.contains($0.key) }
         updated.requiresReverification = true; updated.verificationStartedAt = nil
         updated.state = .pending; updated.message = nil; updated.endedAt = nil
@@ -303,8 +316,11 @@ public actor TransferQueue {
         }
     }
     private func run(id: UUID, control: TransferControl, mode: RunMode) async {
-        defer { preparingJobs.remove(id); runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; runModes[id] = nil; emit(); pump() }
+        defer { preparingJobs.remove(id); runners[id] = nil; controls[id] = nil; progress[id] = nil; rateSamples[id] = nil; lastProgressEmission[id] = nil; emit(); pump() }
         guard let initial = jobs.first(where: { $0.id == id }) else { return }
+        runModes[id] = nil
+        let manifestTotalBytes = initial.manifest.totalBytes
+        let manifestFileCount = initial.manifest.fileCount
         do {
             preparingJobs.insert(id)
             if let i = jobs.firstIndex(where: { $0.id == id }) {
@@ -384,7 +400,7 @@ public actor TransferQueue {
                     processedBytes += entry.size
                     if entry.kind == .file { verifiedFiles += 1 }
                     let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
-                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                        .inJob(completedBytes: processedBytes, totalBytes: manifestTotalBytes, verifiedFiles: verifiedFiles, totalFiles: manifestFileCount)
                     reportProgress(id: id, value: value)
                     continue
                 }
@@ -399,7 +415,7 @@ public actor TransferQueue {
                         jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: .failed, message: message)
                     }
                     let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
-                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                        .inJob(completedBytes: processedBytes, totalBytes: manifestTotalBytes, verifiedFiles: verifiedFiles, totalFiles: manifestFileCount)
                     reportProgress(id: id, value: value)
                     continue
                 }
@@ -407,12 +423,13 @@ public actor TransferQueue {
                    Self.quickTargetMatches(entry, destination: initial.destination, relativePath: previous.targetRelativePath) {
                     if let i = jobs.firstIndex(where: { $0.id == id }) {
                         jobs[i].results[entry.id] = FileCopyResult(entryID: entry.id, status: previous.status, digest: previous.digest,
-                                                                   message: previous.message, targetRelativePath: previous.targetRelativePath)
+                                                                   message: previous.message, targetRelativePath: previous.targetRelativePath,
+                                                                   contentVerifiedAt: previous.contentVerifiedAt ?? previous.completedAt)
                     }
                     processedBytes += entry.size
                     if entry.kind == .file { verifiedFiles += 1 }
                     let value = CopyProgress(phase: .checkingExisting, relativePath: entry.relativePath, bytes: entry.size, total: max(1, entry.size))
-                        .inJob(completedBytes: processedBytes, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedFiles, totalFiles: initial.manifest.fileCount)
+                        .inJob(completedBytes: processedBytes, totalBytes: manifestTotalBytes, verifiedFiles: verifiedFiles, totalFiles: manifestFileCount)
                     reportProgress(id: id, value: value)
                     if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime) { try persist() }
                     continue
@@ -433,19 +450,26 @@ public actor TransferQueue {
                         var effective = entry
                         if let targetRelative { effective.relativePath = targetRelative }
                         result = await engine.copy(entry: effective, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: nil) { value in
-                            let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                            let combined = value.inJob(completedBytes: processedBefore, totalBytes: manifestTotalBytes, verifiedFiles: verifiedBefore, totalFiles: manifestFileCount)
                             Task { self.reportProgress(id: id, value: combined) }
                         }
                         if let targetRelative { result.targetRelativePath = targetRelative }
                     }
                 } else {
                     result = await engine.copy(entry: entry, destination: initial.destination, algorithm: initial.algorithm, control: control, previousTemporaryName: initial.results[entry.id]?.temporaryName) { value in
-                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: manifestTotalBytes, verifiedFiles: verifiedBefore, totalFiles: manifestFileCount)
                         Task { self.reportProgress(id: id, value: combined) }
                     }
                 }
                 processedBytes += entry.size
                 if entry.kind == .file && result.status.verified { verifiedFiles += 1 }
+                // Preserve a previous prefixed attempt's target path and partial file name whenever a
+                // non-verified result (conflict, pause while checking, cancel, or failure) overwrites it.
+                if let previous = initial.results[entry.id], previous.targetRelativePath != nil,
+                   !result.status.verified, result.targetRelativePath == nil {
+                    result.targetRelativePath = previous.targetRelativePath
+                    if result.temporaryName == nil { result.temporaryName = previous.temporaryName }
+                }
                 guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
                 jobs[i].results[entry.id] = result
                 if result.status.verified, let anchor = jobs[i].destinationAnchor {
@@ -488,7 +512,7 @@ public actor TransferQueue {
             // Same-name collisions can be kept side by side by prefixing the incoming file with the
             // source volume name (for example "Untitled 1_"). Done after the main pass so the existing
             // file is never touched and a resumed task can reuse its previous prefixed target.
-            if mode == .copy, let snapshot = jobs.first(where: { $0.id == id }), snapshot.effectiveCollisionPolicy == .prefix {
+            if (mode == .copy || mode == .skipVerified), let snapshot = jobs.first(where: { $0.id == id }), snapshot.effectiveCollisionPolicy == .prefix {
                 let conflicts = snapshot.manifest.entries.filter {
                     snapshot.confirmedResult(for: $0.id)?.status == .conflict && !Self.isMacMetadata($0.relativePath)
                 }
@@ -499,10 +523,11 @@ public actor TransferQueue {
                     let prefix = Self.collisionPrefix(for: entry, manifest: snapshot.manifest)
                     guard let altPath = Self.alternateRelativePath(entry: entry, destination: snapshot.destination, prefix: prefix) else { continue }
                     var alt = entry; alt.relativePath = altPath
+                    let priorTemp = snapshot.results[entry.id]?.temporaryName
                     let processedBefore = processedBytes, verifiedBefore = verifiedFiles
                     let result = await engine.copy(entry: alt, destination: snapshot.destination, algorithm: snapshot.algorithm,
-                                                   control: control, previousTemporaryName: nil) { value in
-                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: initial.manifest.totalBytes, verifiedFiles: verifiedBefore, totalFiles: initial.manifest.fileCount)
+                                                   control: control, previousTemporaryName: priorTemp) { value in
+                        let combined = value.inJob(completedBytes: processedBefore, totalBytes: manifestTotalBytes, verifiedFiles: verifiedBefore, totalFiles: manifestFileCount)
                         Task { self.reportProgress(id: id, value: combined) }
                     }
                     processedBytes += entry.size
@@ -515,6 +540,11 @@ public actor TransferQueue {
                         jobs[i].results[entry.id] = updated
                     }
                     if result.status == .paused || result.status == .cancelled {
+                        // Keep the prefixed target path and partial-file name so a later resume can continue it.
+                        var interrupted = result
+                        interrupted.targetRelativePath = altPath
+                        jobs[i].results[entry.id] = interrupted
+                        try persist()
                         try finish(id: id, state: result.status == .paused ? .paused : .cancelled, message: result.message); return
                     }
                     if checkpoint.shouldSave(now: ProcessInfo.processInfo.systemUptime) { try persist() }
@@ -566,7 +596,7 @@ public actor TransferQueue {
                     try finish(id: id, state: .needsAttention, message: "来源在拷贝期间\(details.joined(separator: "、"))；本次不能标记全部完成，请重新扫描处理。")
                     return
                 }
-                if !diff.added.isEmpty {
+                if !diff.added.isEmpty, jobs.first(where: { $0.id == id })?.adoptsSourceAdditions != false {
                     // The selected source folders gained files after the initial scan (for example a card
                     // that finished mounting). Do not claim success with an incomplete copy: adopt the new
                     // entries, keep every verified result, and continue in a fresh run.
@@ -593,7 +623,7 @@ public actor TransferQueue {
             if success {
                 let prefixed = job.results.values.filter { $0.status.verified && $0.targetRelativePath != nil }.count
                 if mode == .verifyOnly {
-                    message = "重新校验完成：全部文件与来源一致；新报告已生成"
+                    message = "重新校验完成：全部文件与来源一致"
                 } else if prefixed > 0 {
                     message = "\(prefixed) 个同名文件已加来源前缀另存，原文件保留。"
                 } else {

@@ -28,6 +28,9 @@ import CopyCore
     var pendingCopyPaths: Set<String> { Set(copiedSources.map { $0.standardizedFileURL.path }) }
     @Published var copiedBytes: Int64? = 0
     @Published var copiedStatisticsFailed = false
+    @Published var undoCopyBatches: [CopyShelfBatch] = []
+    @Published var notice: String?
+    private var noticeTask: Task<Void, Never>?
     @Published var shelfExpanded = false
     var shelfStatisticsID = UUID()
     var preflightID = UUID()
@@ -87,6 +90,32 @@ import CopyCore
             }
         }
     }
+    func showNotice(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.notice == text else { return }
+                self.notice = nil
+            }
+        }
+    }
+    @discardableResult
+    func undoPendingCopy() -> Bool {
+        guard !acceptingDraft, draft == nil, !undoCopyBatches.isEmpty else { return false }
+        copiedBatches.append(contentsOf: undoCopyBatches)
+        selectedCopyBatchID = undoCopyBatches.last?.id
+        undoCopyBatches = []
+        notice = nil
+        noticeTask?.cancel()
+        Task { await refreshDraftPreflight() }
+        // Statistics are refreshed from the restored batches on the next copy action; recompute copies' bytes lazily.
+        copiedBytes = copiedBatches.allSatisfy { $0.bytes != nil } ? copiedBatches.reduce(0) { $0 + ($1.bytes ?? 0) } : nil
+        copiedStatisticsFailed = copiedBatches.contains { $0.statisticsFailed }
+        return true
+    }
     func installKeyboardCommands() {
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -97,6 +126,10 @@ import CopyCore
                   let workspace = self.registry.workspaces.first(where: { $0.id == pair.key }) else { return event }
             let browser = workspace.activeBrowser
             if event.keyCode == 126 { browser.navigate(browser.location.deletingLastPathComponent()); return nil }
+            if event.keyCode == 36, !self.hasDraftActivity {
+                let pending = self.snapshot.jobs.filter { $0.state == .pending }.map(\.id)
+                if !pending.isEmpty { self.startJobs(pending); return nil }
+            }
             if event.keyCode == 125, browser.selected.count == 1, let url = browser.selected.first,
                let item = browser.items.first(where: { $0.url == url }) {
                 if item.isDirectory { browser.navigate(url) } else { NSWorkspace.shared.open(url) }
@@ -105,6 +138,7 @@ import CopyCore
             switch event.charactersIgnoringModifiers {
             case "c": self.copySelection(browser); return nil
             case "v": self.paste(into: browser.location); return nil
+            case "z": if self.undoPendingCopy() { return nil }; return event
             case "a": browser.select(Set(browser.items.map(\.url))); return nil
             case "1": browser.mode = .icons; return nil
             case "2": browser.mode = .list; return nil

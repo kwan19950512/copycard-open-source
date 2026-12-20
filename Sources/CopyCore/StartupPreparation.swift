@@ -68,6 +68,8 @@ enum StartupPreparation {
                                                                       reservedBytes: reserved,
                                                                       resumableBytes: Preflight.resumablePartialBytes(job: job),
                                                                       prefixOnConflict: job.effectiveCollisionPolicy == .prefix,
+                                                                      verifiedEntryIDs: job.confirmedVerifiedEntryIDs,
+                                                                      verifiedTargetPaths: job.verifiedTargetPaths,
                                                                       checkCancellation: interrupted)
         guard preflight.canStart else { throw CopyProblem.invalid(preflight.blockers.joined(separator: "；")) }
         try interrupted(); try job.destinationAnchor?.validate()

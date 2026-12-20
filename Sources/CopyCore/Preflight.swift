@@ -68,14 +68,24 @@ public struct Preflight {
         return result
     }
     public static func remainingWriteBytes(manifest: CopyManifest, destination: URL, resumableBytes: [UUID: Int64] = [:],
-                                           prefixOnConflict: Bool = false, checkCancellation: () throws -> Void = {}) throws -> Int64 {
+                                           prefixOnConflict: Bool = false, verifiedEntryIDs: Set<UUID> = [],
+                                           verifiedTargetPaths: [UUID: String] = [:],
+                                           checkCancellation: () throws -> Void = {}) throws -> Int64 {
         _ = try PathSafety.directoryWithoutLinks(destination)
         var total: Int64 = 0
         for entry in manifest.entries where entry.kind == .file {
             try checkCancellation()
             if prefixOnConflict {
-                // A colliding file may be saved under a new prefixed name, so reserve a full write.
-                let (next, overflow) = total.addingReportingOverflow(entry.size)
+                // A colliding file may be saved under a new prefixed name, so reserve a full write, unless
+                // this job already confirmed the file and its target still exists (resume path).
+                let verifiedTarget = verifiedTargetPaths[entry.id] ?? (verifiedEntryIDs.contains(entry.id) ? entry.relativePath : nil)
+                if let verifiedTarget,
+                   (try? FileFingerprint.read(destination.appendingPathComponent(verifiedTarget))) != nil {
+                    continue
+                }
+                let resumed = min(max(0, resumableBytes[entry.id] ?? 0), entry.size)
+                let needed = entry.size - resumed
+                let (next, overflow) = total.addingReportingOverflow(max(0, needed))
                 guard !overflow else { throw CopyProblem.invalid("容量超出可计算范围") }; total = next
                 continue
             }
@@ -100,6 +110,8 @@ public struct Preflight {
             let bytes = try remainingWriteBytes(manifest: job.manifest, destination: job.destination,
                                                 resumableBytes: resumablePartialBytes(job: job),
                                                 prefixOnConflict: job.effectiveCollisionPolicy == .prefix,
+                                                verifiedEntryIDs: job.confirmedVerifiedEntryIDs,
+                                                verifiedTargetPaths: job.verifiedTargetPaths,
                                                 checkCancellation: checkCancellation)
             if bytes > 0 { tasks.append(ReservedTask(id: job.id, name: job.displayName, state: job.state, bytes: bytes)) }
             let (next, overflow) = total.addingReportingOverflow(bytes)
@@ -112,6 +124,7 @@ public struct Preflight {
     }
     public func check(manifest: CopyManifest, destination: URL, reservedBytes: Int64 = 0, resumableBytes: [UUID: Int64] = [:],
                       reservedTasks: [ReservedTask] = [], prefixOnConflict: Bool = false,
+                      verifiedEntryIDs: Set<UUID> = [], verifiedTargetPaths: [UUID: String] = [:],
                       checkCancellation: () throws -> Void = {}) throws -> PreflightResult {
         let volume = try inspect(destination)
         var blockers: [String] = []; var conflicts: [String] = []
@@ -152,7 +165,10 @@ public struct Preflight {
         }
         let remaining: Int64
         try checkCancellation()
-        do { remaining = try Self.remainingWriteBytes(manifest: manifest, destination: destination, resumableBytes: resumableBytes, checkCancellation: checkCancellation) }
+        do { remaining = try Self.remainingWriteBytes(manifest: manifest, destination: destination, resumableBytes: resumableBytes,
+                                                     prefixOnConflict: prefixOnConflict, verifiedEntryIDs: verifiedEntryIDs,
+                                                     verifiedTargetPaths: verifiedTargetPaths,
+                                                     checkCancellation: checkCancellation) }
         catch { try checkCancellation(); remaining = manifest.totalBytes; blockers.append("无法检查目标现有文件，不能确定剩余写入量：\(error.localizedDescription)") }
         let reserve = max(Int64(67_108_864), remaining / 100)
         let (base, overflow1) = remaining.addingReportingOverflow(max(0, reservedBytes))
@@ -172,8 +188,9 @@ public struct Preflight {
                 }
                 blockers.append(message)
             } else {
-                if let important = volume.importantCapacity, let immediate = volume.immediateFree, important > immediate + 64 * 1024 * 1024 {
-                    warnings.append("当前即时可用只有 \(bytesText(immediate))，Finder 显示的可用空间包含系统可回收部分（约 \(bytesText(important))）。开始后 macOS 会按需清理，如清理不及时，拷贝会自动暂停并保留进度。")
+                if let important = volume.importantCapacity, let immediate = volume.immediateFree,
+                   important > immediate, required > immediate {
+                    warnings.append("即时可用 \(bytesText(immediate))，另有约 \(bytesText(important - immediate)) 由系统按需回收；若回收不及时会自动暂停并保留进度。")
                 }
             }
         } else { blockers.append("无法确定可用容量，请重新连接目标") }

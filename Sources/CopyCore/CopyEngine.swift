@@ -69,7 +69,7 @@ public struct CopyEngine {
                         let warning: String?
                         do { try FileTimestamps.verify(source: source, target: dest); warning = nil }
                         catch { warning = "内容一致，但创建或修改时间不同或无法核实；已有文件时间未修改。" }
-                        return FileCopyResult(entryID: entry.id, status: .existingVerified, digest: sourceHash, message: warning)
+                        return FileCopyResult(entryID: entry.id, status: .existingVerified, digest: sourceHash, message: warning, contentVerifiedAt: Date())
                     }
                     return FileCopyResult(entryID: entry.id, status: .conflict, message: "同名文件内容不同，未覆盖")
                 } catch let interruption as Interrupted { throw interruption }
@@ -170,7 +170,7 @@ public struct CopyEngine {
             guard try fingerprint(readback) == published else { throw CopyProblem.invalid("发布后的文件发生变化，不能标记校验通过") }
             do { try FileTimestamps.verify(source: source, target: readback) }
             catch { throw CopyProblem.invalid("发布后的创建时间/修改时间发生变化，不能标记完成：\(error.localizedDescription)") }
-            return FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: targetHash)
+            return FileCopyResult(entryID: entry.id, status: .copiedVerified, digest: targetHash, contentVerifiedAt: Date())
         } catch let interruption as SpaceInterrupted {
             return FileCopyResult(entryID: entry.id, status: .paused, message: interruption.message, temporaryName: temporary)
         } catch let interruption as Interrupted {
