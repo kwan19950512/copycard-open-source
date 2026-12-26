@@ -62,7 +62,7 @@ struct AIReviewView: View {
                         let jobs = model.readyJobs
                         app.perform { queue in
                             try await queue.enqueueValidatedBatch(jobs)
-                            await MainActor.run { app.queueExpanded = true; dismiss() }
+                            await MainActor.run { dismiss() }
                         }
                     }.disabled(model.readyJobs.isEmpty || model.sending)
                 }

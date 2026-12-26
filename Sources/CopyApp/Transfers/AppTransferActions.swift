@@ -282,7 +282,7 @@ extension AppModel {
                     if selectedCopyBatchID == id || selectedCopyBatchID == nil { selectedCopyBatchID = copiedBatches.last?.id }
                     draftCopyBatchID = nil; updateShelfStatistics()
                 }
-                draft = nil; additionalDrafts = []; draftChecks = [:]; draftPreflight = nil; queueExpanded = true
+                draft = nil; additionalDrafts = []; draftChecks = [:]; draftPreflight = nil
                 if start { startJobs(candidates.map(\.id)) }
             } catch { self.error = FileErrorMessage.describe(error) }
         }
@@ -336,7 +336,7 @@ extension AppModel {
         guard let queue else { return }
         let fresh = ids.filter { !startingJobIDs.contains($0) }
         guard !fresh.isEmpty else { return }
-        startingJobIDs.formUnion(fresh); sessionsStarted.formUnion(fresh); queueExpanded = true
+        startingJobIDs.formUnion(fresh); sessionsStarted.formUnion(fresh)
         if Bundle.main.bundleIdentifier == "local.copycard.app" { notifications.requestPermission() }
         Task {
             do { try await queue.start(ids: fresh, skipVerified: skipVerified) } catch { self.error = FileErrorMessage.describe(error) }
@@ -395,7 +395,7 @@ extension AppModel {
                 defer { acceptingDraft = false }
                 try await queue.applyRescan(id: job.id, plan: plan)
                 guard preparationID == token, !Task.isCancelled else { return }
-                startJobs([job.id]); queueExpanded = true
+                startJobs([job.id])
             } catch { if preparationID == token { self.error = "重新扫描未完成：\(FileErrorMessage.describe(error))" } }
         }
     }

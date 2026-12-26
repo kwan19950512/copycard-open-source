@@ -3,9 +3,10 @@ import CopyCore
 
 struct TaskQueueView: View {
     @ObservedObject var app: AppModel
-    var maxListHeight: CGFloat = 310
+    var maxListHeight: CGFloat = 270
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appTheme) private var theme
+    @AppStorage("queuePinned") private var pinned = false
     private var idleStatus: (text: String, tint: Color) {
         let jobs = app.snapshot.jobs
         if jobs.contains(where: { $0.state == .needsAttention }) { return ("需要处理", theme.danger) }
@@ -30,65 +31,178 @@ struct TaskQueueView: View {
     }
     var body: some View {
         let overview = QueueOverview(app.snapshot)
-        let expanded = app.queueExpanded && !app.snapshot.jobs.isEmpty
         let idle = idleStatus
-        let hasPendingWork = app.snapshot.jobs.contains { [.running, .queued, .pending, .paused, .needsAttention].contains($0.state) }
+        let jobs = app.snapshot.jobs
         let showsProgressLine = overview.activeCount > 0 || overview.waitingCount > 0
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button { app.queueExpanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: reduceMotion ? (expanded ? "chevron.down" : "chevron.up") : "chevron.up")
-                            .font(.caption2.weight(.semibold))
-                            .rotationEffect(.degrees(reduceMotion ? 0 : (expanded ? 180 : 0)))
-                        Text(summary).font(theme.usesMonoDetails ? .system(size: 11.5, weight: .medium, design: .monospaced) : .body)
-                    }
-                }.buttonStyle(.plain).disabled(app.snapshot.jobs.isEmpty)
-                    .help(expanded ? "收起任务列表" : "展开任务列表")
-                Spacer()
-                if !app.snapshot.jobs.isEmpty {
-                    Text(idle.text).font(.caption.weight(.medium)).foregroundStyle(idle.tint)
+            HStack(spacing: 8) {
+                Image(systemName: "tray.full.fill")
+                    .font(.callout)
+                    .foregroundStyle(theme.skin == .projection ? theme.running : theme.accent)
+                    .accessibilityHidden(true)
+                Text(summary).font(theme.usesMonoDetails ? .system(size: 11.5, weight: .medium, design: .monospaced) : .body)
+                Spacer(minLength: 6)
+                if !jobs.isEmpty {
+                    Text(idle.text).font(.caption.weight(.medium)).foregroundStyle(idle.tint).lineLimit(1)
                 }
-                if !expanded && !app.snapshot.jobs.isEmpty, hasPendingWork {
-                    if overview.activeCount > 0 {
-                        Text("\(Int(overview.fraction * 100))% · \(overview.phase?.label ?? "准备中")")
-                            .font(.caption).lineLimit(1)
-                    }
-                    if overview.bytesPerSecond > 0 {
-                        Text("\(bytesLabel(Int64(overview.bytesPerSecond)))/秒")
-                            .font(.caption.monospacedDigit())
-                    }
+                if overview.activeCount > 0 {
+                    Text("\(Int(overview.fraction * 100))% · \(overview.phase?.label ?? "准备中")")
+                        .font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                }
+                if overview.bytesPerSecond > 0 {
+                    Text("\(bytesLabel(Int64(overview.bytesPerSecond)))/秒")
+                        .font(.caption.monospacedDigit()).lineLimit(1).foregroundStyle(.secondary)
                 }
                 if overview.waitingCount > 0 {
-                    Button("开始所有待开始任务") { app.startJobs(app.snapshot.jobs.filter { $0.state == .pending }.map(\.id)) }
-                        .disabled(!app.snapshot.jobs.contains { $0.state == .pending })
+                    Button("开始全部") { app.startJobs(app.snapshot.jobs.filter { $0.state == .pending }.map(\.id)) }
+                        .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(theme.accent)
                         .help("开始所有待开始任务（⌘↩）")
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 8)
-                .background(theme.queueHeader)
-                .overlay(alignment: .top) {
-                    if !app.snapshot.jobs.isEmpty, showsProgressLine {
-                        ThinProgressBar(fraction: overview.fraction, height: 2, color: theme.skin == .projection ? theme.running : theme.accent, label: "队列总进度")
-                    }
+                Button { pinned.toggle() } label: {
+                    Image(systemName: pinned ? "lock.fill" : "lock.open")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(pinned ? theme.accent : .secondary)
+                        .frame(width: 20, height: 20)
                 }
-            if let error = app.snapshot.persistenceError { Text(error).foregroundStyle(.red).padding(8) }
-            if expanded {
+                .buttonStyle(.plain)
+                .help(pinned ? "已锁定：点击别处不会收起" : "锁定任务面板：固定在这里，其他界面往上让位")
+                .accessibilityLabel(pinned ? "解除锁定任务面板" : "锁定任务面板")
+                Button { app.queueExpanded = false } label: {
+                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain).help("收起任务面板").accessibilityLabel("收起任务面板")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(theme.queueHeader)
+            .overlay(alignment: .top) {
+                if !jobs.isEmpty, showsProgressLine {
+                    ThinProgressBar(fraction: overview.fraction, height: 2, color: theme.skin == .projection ? theme.running : theme.accent, label: "队列总进度")
+                }
+            }
+            if let error = app.snapshot.persistenceError { Text(error).foregroundStyle(theme.danger).padding(8) }
+            if jobs.isEmpty {
+                Text("暂无任务").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 26)
+            } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(TransferJob.displayOrder(app.snapshot.jobs)) { job in
+                        ForEach(TransferJob.displayOrder(jobs)) { job in
                             TaskRow(job: job, progress: app.snapshot.progress[job.id], app: app)
                                 .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
                         }
                     }.padding(10)
-                }.frame(minHeight: min(130, maxListHeight), maxHeight: maxListHeight)
-                    .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+                }
+                .frame(minHeight: min(120, maxListHeight), maxHeight: maxListHeight)
+                .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
             }
-        }.background(theme.queueBody)
-            .clipped()
-            .animation(Motion.resolve(Motion.panel, reduceMotion: reduceMotion), value: app.queueExpanded)
-            .animation(Motion.resolve(Motion.cardReorder, reduceMotion: reduceMotion), value: app.snapshot.jobs.map(\.id))
-            .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: expanded)
-            .onChange(of: app.snapshot.jobs.isEmpty) { _, empty in if empty { app.queueExpanded = false } }
+        }
+        .background(theme.queueBody)
+        .clipShape(RoundedRectangle(cornerRadius: theme.cardRadius))
+        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border))
+        .animation(Motion.resolve(Motion.cardReorder, reduceMotion: reduceMotion), value: jobs.map(\.id))
+        .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: jobs.isEmpty)
+        .onExitCommand { app.queueExpanded = false }
+    }
+}
+
+/// The small floating handle at the bottom center. It is the only permanent "task bar" element;
+/// the full task list is a secondary panel that opens above it.
+struct TaskDock: View {
+    @ObservedObject var app: AppModel
+    @AppStorage("queuePinned") private var pinned = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
+    @State private var hovering = false
+
+    var body: some View {
+        let jobs = app.snapshot.jobs
+        let overview = QueueOverview(app.snapshot)
+        let needsAttention = jobs.contains { $0.state == .needsAttention }
+        let running = jobs.contains { $0.state == .running || $0.state == .queued }
+        let paused = jobs.contains { $0.state == .paused }
+        let pending = jobs.contains { $0.state == .pending }
+        let skipped = jobs.contains { $0.state == .completed && $0.excludedCount > 0 }
+        let onlyCancelled = !jobs.isEmpty && !running && !paused && !pending && !needsAttention && !skipped
+            && jobs.allSatisfy { $0.state == .cancelled }
+        let icon: String = {
+            if jobs.isEmpty { return "tray" }
+            if needsAttention { return "exclamationmark.triangle.fill" }
+            if running { return "arrow.triangle.2.circlepath" }
+            if paused { return "pause.circle.fill" }
+            if pending { return "tray.full.fill" }
+            if skipped { return "checkmark.circle.fill" }
+            return onlyCancelled ? "xmark.circle" : "checkmark.circle.fill"
+        }()
+        let tint: Color = {
+            if jobs.isEmpty { return .secondary }
+            if needsAttention { return theme.danger }
+            if running { return theme.running }
+            if paused || pending || skipped { return theme.warning }
+            return onlyCancelled ? .secondary : theme.success
+        }()
+        let label: String = {
+            if jobs.isEmpty { return "" }
+            if needsAttention { return "\(jobs.filter { $0.state == .needsAttention }.count) 项待处理" }
+            if running { return "\(Int(overview.fraction * 100))%" }
+            if paused { return "已暂停" }
+            if pending { return "待开始" }
+            if skipped { return "有跳过项" }
+            if onlyCancelled { return "已取消" }
+            return "全部通过"
+        }()
+        let showsBar = running || (paused && overview.fraction > 0)
+
+        Button { app.queueExpanded.toggle() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(tint)
+                if showsBar {
+                    MiniProgressBar(fraction: overview.fraction, color: theme.skin == .projection ? theme.running : theme.accent)
+                }
+                if !label.isEmpty {
+                    Text(label).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                }
+                if pinned {
+                    Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(theme.accent.opacity(0.9))
+                        .accessibilityHidden(true)
+                }
+                Image(systemName: app.queueExpanded ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, jobs.isEmpty ? 0 : 12)
+            .frame(height: 34)
+            .frame(minWidth: 34)
+            .background(theme.skin == .projection ? AnyShapeStyle(theme.card) : AnyShapeStyle(.regularMaterial), in: Capsule())
+            .overlay(Capsule().stroke(app.queueExpanded ? theme.accent.opacity(0.7) : theme.border, lineWidth: 1))
+            .shadow(color: .black.opacity(theme.skin == .projection ? 0.55 : 0.25), radius: 12, y: 4)
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(hovering && !reduceMotion ? 1.04 : 1)
+        .onHover { hovering = $0 }
+        .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: hovering)
+        .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.queueExpanded)
+        .help(app.queueExpanded ? "收起任务面板" : "打开任务面板")
+        .accessibilityLabel("任务中心")
+        .accessibilityValue(jobs.isEmpty ? "暂无任务" : label + (pinned ? "，已锁定" : ""))
+    }
+}
+
+private struct MiniProgressBar: View {
+    let fraction: Double
+    var color: Color
+    @Environment(\.appTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(theme.skin == .projection ? Color.white.opacity(0.14) : theme.border)
+            Capsule().fill(color)
+                .frame(width: 44 * max(0, min(1, fraction)))
+        }
+        .frame(width: 44, height: 3)
+        .animation(Motion.optional(Motion.progress, reduceMotion: reduceMotion), value: fraction)
+        .accessibilityHidden(true)
     }
 }
 

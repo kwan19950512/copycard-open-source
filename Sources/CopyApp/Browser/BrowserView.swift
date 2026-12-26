@@ -47,12 +47,16 @@ struct WorkspaceView: View {
     @ObservedObject var app: AppModel
     @ObservedObject private var registry: WindowRegistry
     @AppStorage("appSkin") private var skinRaw = AppSkin.navy.rawValue
+    @AppStorage("queuePinned") private var queuePinned = false
     @State private var queueWasExpanded = false
     init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let theme = AppTheme.named(skinRaw)
         GeometryReader { geometry in
+        let panelWidth = min(760, max(320, geometry.size.width - 32))
+        let panelListHeight = min(260, max(120, geometry.size.height * 0.30))
+        ZStack(alignment: .bottom) {
         VStack(spacing: 0) {
             HSplitView {
                 BrowserView(browser: workspace.left, app: app)
@@ -91,7 +95,30 @@ struct WorkspaceView: View {
                 .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
                 .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.notice)
             }
-            TaskQueueView(app: app, maxListHeight: min(270, max(120, geometry.size.height * 0.30)))
+            if app.queueExpanded && queuePinned {
+                TaskQueueView(app: app, maxListHeight: panelListHeight)
+                    .frame(maxWidth: panelWidth)
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+            }
+            Color.clear.frame(height: 44)
+        }
+        if app.queueExpanded && !queuePinned {
+            ZStack(alignment: .bottom) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { app.queueExpanded = false }
+                TaskQueueView(app: app, maxListHeight: panelListHeight)
+                    .frame(maxWidth: panelWidth)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 44)
+                    .shadow(color: .black.opacity(theme.skin == .projection ? 0.6 : 0.35), radius: 18, y: 8)
+                    .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
+            }
+            .transition(.opacity)
+        }
+        TaskDock(app: app).padding(.bottom, 4)
         }
         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         .preferredColorScheme(.dark)
@@ -104,6 +131,8 @@ struct WorkspaceView: View {
             }
         }
         .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.error)
+        .animation(Motion.resolve(Motion.panel, reduceMotion: reduceMotion), value: app.queueExpanded)
+        .animation(Motion.resolve(Motion.panel, reduceMotion: reduceMotion), value: queuePinned)
         .tint(theme.accent)
         .environment(\.appTheme, theme)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -114,7 +143,7 @@ struct WorkspaceView: View {
         .onChange(of: app.draft?.id) { _, id in
             if id != nil {
                 queueWasExpanded = app.queueExpanded
-                if geometry.size.height < 700 { app.queueExpanded = false }
+                if geometry.size.height < 700, !queuePinned { app.queueExpanded = false }
             } else if queueWasExpanded {
                 app.queueExpanded = true
                 queueWasExpanded = false
