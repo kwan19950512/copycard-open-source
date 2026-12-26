@@ -166,9 +166,14 @@ struct BrowserItem: Identifiable, Hashable {
             throw CopyProblem.invalid("存在无法定位的项目；未定位任何项目，也未创建拷贝任务。")
         }
         let unique = Array(Set(originals.map { $0.resolvingSymlinksInPath().standardizedFileURL }))
-        if unique.count == 1, let folder = originals.first, isVolumeRoot(folder) {
-            navigate(folder)
-            return
+        if unique.count == 1, let dropped = originals.first {
+            // One dropped folder means "open it", not "select it": the user wants to browse
+            // inside the folder immediately. Volume roots already worked this way.
+            let kind = (try? FileFingerprint.read(dropped).0)
+            if isVolumeRoot(dropped) || kind == .directory {
+                navigate(dropped)
+                return
+            }
         }
         guard !originals.contains(where: isVolumeRoot), let parent = unique.first?.deletingLastPathComponent(), unique.allSatisfy({ $0.deletingLastPathComponent() == parent }) else {
             throw CopyProblem.invalid("拖入项目不在同一个文件夹，或包含磁盘根目录；请分别拖入，未创建拷贝任务。")

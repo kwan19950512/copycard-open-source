@@ -5,6 +5,7 @@ struct ColumnBrowser: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var app: AppModel
     var onNewFolder: () -> Void = {}
+    @Environment(\.appTheme) private var theme
     var body: some View {
         GeometryReader { viewport in
         ScrollView(.horizontal) {
@@ -14,7 +15,7 @@ struct ColumnBrowser: View {
                     Divider()
                 }
             }.frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
-                .background(Color(red: 0.035, green: 0.055, blue: 0.09).contentShape(Rectangle())
+                .background(theme.canvas.contentShape(Rectangle())
                     .onTapGesture { browser.select([]) }
                     .contextMenu {
                         Button("新建文件夹") { onNewFolder() }
@@ -45,6 +46,7 @@ private struct DirectoryColumn: View {
     @State private var frames: [URL: CGRect] = [:]
     @State private var space = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     private var sortedItems: [BrowserItem] {
         BrowserModel.sorted(url == browser.location ? browser.items : items, by: browser.sortKey, ascending: browser.ascending)
     }
@@ -75,7 +77,7 @@ private struct DirectoryColumn: View {
                     }
                 }
         }.listStyle(.plain).scrollContentBackground(.hidden)
-        .background(Color(red: 0.045, green: 0.065, blue: 0.105))
+        .background(theme.columnBackground)
         .coordinateSpace(name: space)
         .onPreferenceChange(BrowserFrames.self) { frames = $0 }
         .simultaneousGesture(SpatialTapGesture().onEnded { value in

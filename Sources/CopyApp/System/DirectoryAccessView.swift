@@ -4,6 +4,7 @@ import AppKit
 struct DirectoryAccessView: View {
     @ObservedObject var access: DirectoryAccess
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var theme
     @State private var message: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -22,10 +23,11 @@ struct DirectoryAccessView: View {
             HStack {
                 Button("稍后处理") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("选择常用目录并授权…") { choose() }.buttonStyle(.borderedProminent)
+                Button("选择常用目录并授权…") { choose() }.buttonStyle(NavyActionStyle(primary: true))
                 Button("完成") { dismiss() }.disabled(!access.confirmedForBuild)
             }
         }.padding(24).frame(width: 610)
+            .themedRoot()
     }
     private func choose() {
         let panel = NSOpenPanel()

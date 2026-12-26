@@ -5,15 +5,16 @@ struct TaskQueueView: View {
     @ObservedObject var app: AppModel
     var maxListHeight: CGFloat = 310
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     private var idleStatus: (text: String, tint: Color) {
         let jobs = app.snapshot.jobs
-        if jobs.contains(where: { $0.state == .needsAttention }) { return ("需要处理", .red) }
-        if jobs.contains(where: { $0.state == .running || $0.state == .queued }) { return ("进行中", .blue) }
-        if jobs.contains(where: { $0.state == .completed && $0.excludedCount > 0 }) { return ("有跳过项", .orange) }
-        if jobs.contains(where: { $0.state == .paused }) { return ("已暂停", .orange) }
-        if jobs.contains(where: { $0.state == .pending }) { return ("待开始", .orange) }
+        if jobs.contains(where: { $0.state == .needsAttention }) { return ("需要处理", theme.danger) }
+        if jobs.contains(where: { $0.state == .running || $0.state == .queued }) { return ("进行中", theme.running) }
+        if jobs.contains(where: { $0.state == .completed && $0.excludedCount > 0 }) { return ("有跳过项", theme.warning) }
+        if jobs.contains(where: { $0.state == .paused }) { return ("已暂停", theme.warning) }
+        if jobs.contains(where: { $0.state == .pending }) { return ("待开始", theme.warning) }
         if jobs.contains(where: { $0.state == .cancelled }) { return ("有已取消任务", .secondary) }
-        return jobs.isEmpty ? ("暂无任务", .secondary) : ("全部通过", .green)
+        return jobs.isEmpty ? ("暂无任务", .secondary) : ("全部通过", theme.success)
     }
     private var summary: String {
         let jobs = app.snapshot.jobs
@@ -31,6 +32,8 @@ struct TaskQueueView: View {
         let overview = QueueOverview(app.snapshot)
         let expanded = app.queueExpanded && !app.snapshot.jobs.isEmpty
         let idle = idleStatus
+        let hasPendingWork = app.snapshot.jobs.contains { [.running, .queued, .pending, .paused, .needsAttention].contains($0.state) }
+        let showsProgressLine = overview.activeCount > 0 || overview.waitingCount > 0
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button { app.queueExpanded.toggle() } label: {
@@ -38,7 +41,7 @@ struct TaskQueueView: View {
                         Image(systemName: reduceMotion ? (expanded ? "chevron.down" : "chevron.up") : "chevron.up")
                             .font(.caption2.weight(.semibold))
                             .rotationEffect(.degrees(reduceMotion ? 0 : (expanded ? 180 : 0)))
-                        Text(summary)
+                        Text(summary).font(theme.usesMonoDetails ? .system(size: 11.5, weight: .medium, design: .monospaced) : .body)
                     }
                 }.buttonStyle(.plain).disabled(app.snapshot.jobs.isEmpty)
                     .help(expanded ? "收起任务列表" : "展开任务列表")
@@ -46,16 +49,14 @@ struct TaskQueueView: View {
                 if !app.snapshot.jobs.isEmpty {
                     Text(idle.text).font(.caption.weight(.medium)).foregroundStyle(idle.tint)
                 }
-                if !expanded && !app.snapshot.jobs.isEmpty {
-                    let hasPendingWork = app.snapshot.jobs.contains { [.running, .queued, .pending, .paused, .needsAttention].contains($0.state) }
-                    if hasPendingWork {
-                        ProgressView(value: overview.fraction).frame(minWidth: 70, idealWidth: 120, maxWidth: 150)
-                            .animation(Motion.optional(Motion.progress, reduceMotion: reduceMotion), value: overview.fraction)
-                        if overview.activeCount > 0 {
-                            Text("\(Int(overview.fraction * 100))% · \(overview.phase?.label ?? "准备中")")
-                                .font(.caption).lineLimit(1)
-                        }
-                        if overview.bytesPerSecond > 0 { Text("\(bytesLabel(Int64(overview.bytesPerSecond)))/秒").font(.caption.monospacedDigit()) }
+                if !expanded && !app.snapshot.jobs.isEmpty, hasPendingWork {
+                    if overview.activeCount > 0 {
+                        Text("\(Int(overview.fraction * 100))% · \(overview.phase?.label ?? "准备中")")
+                            .font(.caption).lineLimit(1)
+                    }
+                    if overview.bytesPerSecond > 0 {
+                        Text("\(bytesLabel(Int64(overview.bytesPerSecond)))/秒")
+                            .font(.caption.monospacedDigit())
                     }
                 }
                 if overview.waitingCount > 0 {
@@ -63,7 +64,13 @@ struct TaskQueueView: View {
                         .disabled(!app.snapshot.jobs.contains { $0.state == .pending })
                         .help("开始所有待开始任务（⌘↩）")
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 10).background(Color(red: 0.055, green: 0.085, blue: 0.14))
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+                .background(theme.queueHeader)
+                .overlay(alignment: .top) {
+                    if !app.snapshot.jobs.isEmpty, showsProgressLine {
+                        ThinProgressBar(fraction: overview.fraction, height: 2, color: theme.skin == .projection ? theme.running : theme.accent, label: "队列总进度")
+                    }
+                }
             if let error = app.snapshot.persistenceError { Text(error).foregroundStyle(.red).padding(8) }
             if expanded {
                 ScrollView {
@@ -76,7 +83,7 @@ struct TaskQueueView: View {
                 }.frame(minHeight: min(130, maxListHeight), maxHeight: maxListHeight)
                     .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
             }
-        }.background(Color(red: 0.045, green: 0.075, blue: 0.12))
+        }.background(theme.queueBody)
             .clipped()
             .animation(Motion.resolve(Motion.panel, reduceMotion: reduceMotion), value: app.queueExpanded)
             .animation(Motion.resolve(Motion.cardReorder, reduceMotion: reduceMotion), value: app.snapshot.jobs.map(\.id))
@@ -90,11 +97,18 @@ private struct TaskRow: View {
     let progress: CopyProgress?
     @ObservedObject var app: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     @State private var expanded = false
     private var skippedOnly: Bool { job.state == .completed && job.excludedCount > 0 }
     private var tint: Color {
-        if skippedOnly { return .orange }
-        switch job.state { case .completed: return .green; case .needsAttention: return .red; case .paused: return .orange; case .running, .queued: return .blue; default: return .gray }
+        if skippedOnly { return theme.warning }
+        switch job.state {
+        case .completed: return theme.success
+        case .needsAttention: return theme.danger
+        case .paused: return theme.warning
+        case .running, .queued: return theme.running
+        default: return .gray
+        }
     }
     private var title: String {
         if skippedOnly { return "已完成（跳过 \(job.excludedCount) 项）" }
@@ -132,28 +146,28 @@ private struct TaskRow: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             if let progress, job.state == .running || job.state == .queued || job.state == .paused {
-                ProgressView(value: min(progress.jobWorkCompleted, max(1, progress.jobWorkTotal) * 0.99), total: max(1, progress.jobWorkTotal))
-                    .animation(Motion.optional(Motion.progress, reduceMotion: reduceMotion), value: progress.jobWorkCompleted)
+                let fraction = min(progress.jobWorkCompleted, max(1, progress.jobWorkTotal) * 0.99) / max(1, progress.jobWorkTotal)
+                ThinProgressBar(fraction: fraction, height: 3, color: theme.running)
                 HStack(spacing: 8) {
-                    Text("\(progress.phase.label) · \(progress.relativePath)").lineLimit(1)
-                    Spacer()
-                    Text("已校验 \(progress.verifiedFiles) / \(progress.totalFiles)").monospacedDigit()
-                }.font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Text("\(bytesLabel(progress.bytes)) / \(bytesLabel(progress.total))").monospacedDigit()
-                    Spacer()
+                    Text("\(progress.phase.label) \(Int(fraction * 100))%").lineLimit(1)
+                    Text("\(progress.verifiedFiles) / \(progress.totalFiles) 项").monospacedDigit()
+                    Spacer(minLength: 4)
                     Text(progress.workBytesPerSecond > 0 ? "\(bytesLabel(Int64(progress.workBytesPerSecond)))/秒 · \(AppTime.remaining(progress.estimatedSecondsRemaining))" : "正在采样速度…")
-                        .font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(.primary)
+                        .monospacedDigit().lineLimit(1)
                 }.font(.caption).foregroundStyle(.secondary)
+                if expanded {
+                    Text("\(progress.relativePath) · \(bytesLabel(progress.bytes)) / \(bytesLabel(progress.total))")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             if job.state == .completed, skippedOnly {
                 Label(job.completionLabel, systemImage: "minus.circle.fill")
-                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                    .font(.callout.weight(.semibold)).foregroundStyle(theme.warning)
             }
             if job.state == .running, progress == nil, let message = job.message, message.hasPrefix("正在检查") {
                 HStack { ProgressView().controlSize(.small); Text(message).font(.callout) }
             } else if let message = job.message {
-                Text(message).font(.caption).foregroundStyle(job.state == .completed ? (skippedOnly ? .orange : .green) : .orange)
+                Text(message).font(.caption).foregroundStyle(job.state == .completed ? (skippedOnly ? theme.warning : theme.success) : theme.warning)
             }
             if job.state == .cancelled, job.adoptsSourceAdditions != false {
                 Button("重新扫描并继续") { app.rescanAndContinue(job) }.disabled(app.preparing || app.acceptingDraft)
@@ -175,7 +189,7 @@ private struct TaskRow: View {
                     let timeWarnings = job.results.values.filter { $0.status == .existingVerified && $0.message != nil }.count
                     if timeWarnings > 0 {
                         Text("\(timeWarnings) 个已有文件内容一致，但时间不同或无法核实；已有时间未改动。")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(theme.warning)
                     }
                     if job.state == .pending {
                         HStack(spacing: 8) {
@@ -205,9 +219,15 @@ private struct TaskRow: View {
                 }
                 .transition(Motion.slideIn(.top, reduceMotion: reduceMotion))
             }
-        }.padding(14).background(Color(red: 0.065, green: 0.10, blue: 0.16), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).fill(tint.opacity(0.08)).allowsHitTesting(false))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.35)))
+        }.padding(12)
+            .background(theme.card, in: RoundedRectangle(cornerRadius: theme.cardRadius))
+            .overlay(alignment: .leading) {
+                if theme.skin == .projection {
+                    Rectangle().fill(tint).frame(width: 2).padding(.vertical, 10)
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).fill(tint.opacity(theme.skin == .projection ? 0 : 0.08)).allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.skin == .projection ? theme.border : tint.opacity(0.35)))
             .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: expanded)
             .animation(Motion.resolve(Motion.selection, reduceMotion: reduceMotion), value: job.state)
             .animation(Motion.resolve(Motion.selection, reduceMotion: reduceMotion), value: skippedOnly)
@@ -279,4 +299,30 @@ extension JobState {
 }
 extension TransferPhase {
     var label: String { switch self { case .copying: return "正在复制"; case .verifying: return "正在读回校验"; case .checkingExisting: return "正在核对已有文件" } }
+}
+
+
+/// A 2–3 pt progress track used by the queue header and task rows. It communicates progress
+/// without giving up a full row of height; the optional animation is the only moving part.
+struct ThinProgressBar: View {
+    let fraction: Double
+    var height: CGFloat = 3
+    var color: Color
+    var label: String = "任务进度"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(theme.skin == .projection ? Color.white.opacity(0.12) : theme.border)
+                Rectangle().fill(color)
+                    .frame(width: max(0, min(1, fraction)) * geometry.size.width)
+            }
+        }
+        .frame(height: height)
+        .animation(Motion.optional(Motion.progress, reduceMotion: reduceMotion), value: fraction)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Int(max(0, min(1, fraction)) * 100))%")
+    }
 }

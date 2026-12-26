@@ -29,6 +29,7 @@ struct IconBrowser: View {
     @State private var space = UUID()
     @StateObject private var mouseModifiers = MouseModifiers()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     private var currentFrames: [URL: CGRect] {
         let urls = Set(browser.items.map(\.url))
         return frames.filter { urls.contains($0.key) }
@@ -57,7 +58,7 @@ struct IconBrowser: View {
             }
             if let rect = marquee {
                 Rectangle().fill(Color.accentColor.opacity(0.12))
-                    .overlay(Rectangle().stroke(Color.accentColor, lineWidth: 1))
+                    .overlay(Rectangle().stroke(theme.accent, lineWidth: 1))
                     .frame(width: rect.width, height: rect.height).offset(x: rect.minX, y: rect.minY).allowsHitTesting(false)
             }
             }.coordinateSpace(name: space).contentShape(Rectangle())
@@ -87,7 +88,7 @@ struct IconBrowser: View {
                 }
                 .animation(Motion.resolve(Motion.selection, reduceMotion: reduceMotion), value: browser.items.isEmpty)
                 .onChange(of: browser.location) { _, _ in frames = [:]; marquee = nil; choosing = false; selectionAnchor = nil }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(red: 0.035, green: 0.055, blue: 0.09))
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.canvas)
             .onChange(of: browser.revealedURL) { _, url in if let url { proxy.scrollTo(url, anchor: .center) } }
             .onAppear { if let url = browser.revealedURL { proxy.scrollTo(url, anchor: .center) } }
         }
@@ -111,6 +112,7 @@ private struct IconCell: View {
     let space: UUID
     let reduceMotion: Bool
     let onSelect: () -> Void
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(spacing: 6) {
@@ -121,13 +123,13 @@ private struct IconCell: View {
                 }
                 .animation(Motion.resolve(Motion.selection, reduceMotion: reduceMotion), value: pending)
             Text(item.name).font(.callout).lineLimit(2).multilineTextAlignment(.center).frame(height: 34)
-            if pending { Text("已加入待拷贝").font(.caption2.weight(.medium)).foregroundStyle(Color(nsColor: .systemOrange)).lineLimit(1) }
+            if pending { Text("已加入待拷贝").font(.caption2.weight(.medium)).foregroundStyle(theme.warning).lineLimit(1) }
         }
         .padding(7).frame(maxWidth: .infinity).id(item.url)
-        .background(browser.selected.contains(item.url) ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(browser.selected.contains(item.url) ? theme.accent.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .stroke(pending ? Color(nsColor: .systemOrange).opacity(0.8) : .clear, lineWidth: 2)
+                .stroke(pending ? theme.warning.opacity(0.8) : .clear, lineWidth: 2)
                 .allowsHitTesting(false)
         }
         .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: browser.selected.contains(item.url))

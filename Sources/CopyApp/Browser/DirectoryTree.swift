@@ -53,6 +53,7 @@ struct DirectoryTreeRow: View {
     @ObservedObject var browser: BrowserModel
     let app: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
@@ -68,7 +69,7 @@ struct DirectoryTreeRow: View {
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }.padding(.leading, CGFloat(depth) * 13)
-                .background(browser.location.standardizedFileURL == url.standardizedFileURL ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                .background(browser.location.standardizedFileURL == url.standardizedFileURL ? theme.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: theme.smallRadius))
                 .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: browser.location.standardizedFileURL == url.standardizedFileURL)
                 .contextMenu {
                     Button("粘贴到此文件夹") { app.paste(into: url) }.disabled(app.hasDraftActivity)

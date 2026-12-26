@@ -440,7 +440,9 @@ public actor TransferQueue {
                 if mode == .verifyOnly {
                     let targetRelative = initial.results[entry.id]?.targetRelativePath
                     if entry.kind == .directory {
-                        let sourceOK = (try? FileFingerprint.read(entry.sourceURL).1) == entry.fingerprint
+                        // Directory inodes can change across ExFAT remounts; children are the authoritative
+                        // content comparison, so only require the source directory to still be a directory.
+                        let sourceOK = (try? FileFingerprint.read(entry.sourceURL).0) == .directory
                         result = sourceOK && Self.quickTargetMatches(entry, destination: initial.destination)
                             ? FileCopyResult(entryID: entry.id, status: .directoryCreated)
                             : FileCopyResult(entryID: entry.id, status: .failed, message: "重新校验时目标文件夹不存在或来源目录已变化")
@@ -579,6 +581,19 @@ public actor TransferQueue {
             }
             if success {
                 if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].completedWithoutVerification = false }
+            }
+            if success && mode == .verifyOnly {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在确认来源是否新增素材…"; emit() }
+                let current = try await Task.detached { try ManifestBuilder().build(job.manifest.selections) }.value
+                if let interruption = control.interruption {
+                    try finish(id: id, state: interruption == .cancelled ? .cancelled : .paused); return
+                }
+                let diff = SourceSnapshot.diff(original: job.manifest, current: current, excluded: job.excludedEntries ?? [])
+                if !diff.added.isEmpty, jobs.first(where: { $0.id == id })?.adoptsSourceAdditions != false {
+                    try finish(id: id, state: .needsAttention,
+                               message: "原所选文件已重新校验一致；来源新增了 \(diff.added.count) 项，不在本次任务范围内，请重新扫描处理。")
+                    return
+                }
             }
             if success && mode != .verifyOnly {
                 if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].message = "正在复查来源是否新增、删除或变化…"; emit() }

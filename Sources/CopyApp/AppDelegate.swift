@@ -37,6 +37,11 @@ import CopyCore
                 AppModel.shared.prepare(sources: [URL(fileURLWithPath: source)], destination: URL(fileURLWithPath: destination))
             }
             if let message = env["COPYCARD_UI_ERROR"] { AppModel.shared.error = message }
+            if env["COPYCARD_UI_START_PREVIEW"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    if AppModel.shared.draft != nil { AppModel.shared.acceptDraft(start: true) }
+                }
+            }
             if let width = Double(env["COPYCARD_UI_WIDTH"] ?? ""), let height = Double(env["COPYCARD_UI_HEIGHT"] ?? ""),
                let window = NSApp.windows.first(where: { $0.isVisible }) {
                 window.setContentSize(NSSize(width: width, height: height))

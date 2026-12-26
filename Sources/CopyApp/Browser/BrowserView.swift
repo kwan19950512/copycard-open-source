@@ -14,18 +14,26 @@ private struct NavyActionBody: View {
     let primary: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     @State private var hovering = false
     var body: some View {
+        let foreground: Color = {
+            if !enabled { return theme.secondaryActionText.opacity(0.4) }
+            return primary ? theme.primaryActionText : theme.secondaryActionText
+        }()
+        let fill: Color = {
+            guard enabled else { return theme.secondaryAction.opacity(0.55) }
+            if primary { return theme.primaryAction.opacity(hovering ? 1 : 0.94) }
+            return hovering ? theme.secondaryActionHover : theme.secondaryAction
+        }()
         configuration.label.font(.callout.weight(.medium))
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.4))
-            .background(
-                primary && enabled
-                    ? Color(red: 0.06, green: 0.42, blue: 0.82).opacity(hovering ? 1 : 0.94)
-                    : Color.white.opacity(enabled ? (hovering ? 0.14 : 0.09) : 0.035),
-                in: RoundedRectangle(cornerRadius: 7)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(primary ? 0.08 : (hovering ? 0.18 : 0.10))))
+            .foregroundStyle(foreground)
+            .background(fill, in: RoundedRectangle(cornerRadius: theme.controlRadius))
+            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius)
+                .stroke(primary
+                        ? (theme.skin == .navy ? Color.white.opacity(0.08) : Color.white.opacity(0.35))
+                        : theme.secondaryActionBorder.opacity(hovering ? 1 : 0.85)))
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.82 : 1)
             .animation(Motion.resolve(Motion.micro, reduceMotion: reduceMotion), value: hovering)
@@ -38,10 +46,12 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: WorkspaceModel
     @ObservedObject var app: AppModel
     @ObservedObject private var registry: WindowRegistry
+    @AppStorage("appSkin") private var skinRaw = AppSkin.navy.rawValue
     @State private var queueWasExpanded = false
     init(workspace: WorkspaceModel, app: AppModel) { self.workspace = workspace; self.app = app; registry = app.registry }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        let theme = AppTheme.named(skinRaw)
         GeometryReader { geometry in
         VStack(spacing: 0) {
             HSplitView {
@@ -57,7 +67,7 @@ struct WorkspaceView: View {
             }
             Group {
                 if let job = app.draft {
-                    TransferPreview(job: job, app: app, compact: geometry.size.height < 620)
+                    TransferPreview(job: job, app: app, compact: geometry.size.height < 760)
                         .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
                 } else if !app.copiedBatches.isEmpty {
                     PendingCopyStrip(app: app)
@@ -77,15 +87,15 @@ struct WorkspaceView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(Color(red: 0.055, green: 0.085, blue: 0.14))
+                .background(theme.noticeBackground)
                 .transition(Motion.slideIn(.bottom, reduceMotion: reduceMotion))
                 .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.notice)
             }
-            TaskQueueView(app: app, maxListHeight: min(310, max(140, geometry.size.height * 0.36)))
+            TaskQueueView(app: app, maxListHeight: min(270, max(120, geometry.size.height * 0.30)))
         }
         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         .preferredColorScheme(.dark)
-        .background(LinearGradient(colors: [Color(red: 0.035, green: 0.09, blue: 0.18), Color(red: 0.025, green: 0.035, blue: 0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(theme.rootGradient)
         .overlay(alignment: .top) {
             if let error = app.error {
                 ErrorBanner(message: error) { app.error = nil }
@@ -94,6 +104,8 @@ struct WorkspaceView: View {
             }
         }
         .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.error)
+        .tint(theme.accent)
+        .environment(\.appTheme, theme)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             app.refreshClipboardSelection()
             app.refreshDiskCapacity()
@@ -115,18 +127,20 @@ struct WorkspaceView: View {
 private struct ErrorBanner: View {
     let message: String
     let dismiss: () -> Void
+    @Environment(\.appTheme) private var theme
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.danger)
             Text(message).font(.callout).lineLimit(4).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).help(message)
             Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
         }
         .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.45)))
-        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        .background(theme.skin == .navy ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(theme.errorBackground),
+                    in: RoundedRectangle(cornerRadius: theme.cardRadius))
+        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.danger.opacity(0.55)))
+        .shadow(color: .black.opacity(theme.skin == .projection ? 0.5 : 0.28), radius: 14, y: 6)
         .frame(maxWidth: 720)
     }
 }
@@ -135,6 +149,8 @@ struct BrowserView: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var app: AppModel
     @AppStorage("showRecentLocations") private var showRecentLocations = false
+    @AppStorage("appSkin") private var skinRaw = AppSkin.navy.rawValue
+    @Environment(\.appTheme) private var theme
     @State private var volumes: [URL] = []
     @State private var dropTargeted = false
     @StateObject private var dropRequests = DropRequestCoordinator()
@@ -180,7 +196,7 @@ struct BrowserView: View {
                     }.buttonStyle(.plain)
                 }
             }.listStyle(.sidebar).scrollContentBackground(.hidden).frame(minWidth: 175, idealWidth: 205, maxWidth: 235, maxHeight: .infinity)
-                .background(Color(red: 0.055, green: 0.085, blue: 0.14))
+                .background(theme.sidebar)
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Button { browser.back() } label: { Image(systemName: "chevron.left") }.help("返回")
@@ -194,7 +210,7 @@ struct BrowserView: View {
                     }.pickerStyle(.segmented).frame(width: 115).labelsHidden()
                     BrowserSortMenu(browser: browser)
                     Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                }.buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 7).background(Color(red: 0.055, green: 0.085, blue: 0.14))
+                }.buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 7).background(theme.toolbar)
                 HStack {
                         Button { app.copySelection(browser) } label: { Label("复制所选", systemImage: "doc.on.doc") }
                             .buttonStyle(NavyActionStyle()).disabled(browser.selected.isEmpty || app.acceptingDraft)
@@ -214,13 +230,23 @@ struct BrowserView: View {
                             Button("选择目标拷贝…") { chooseDestination() }.disabled(browser.selected.isEmpty || app.hasDraftActivity)
                             Button("拷贝当前文件夹…") { chooseDestination(currentFolder: true) }.disabled(app.hasDraftActivity)
                             Button("全选") { browser.select(Set(browser.items.map(\.url))) }
+                            Divider()
+                            Section("界面皮肤") {
+                                ForEach(AppSkin.allCases) { skin in
+                                    Button {
+                                        skinRaw = skin.rawValue
+                                    } label: {
+                                        Label(skin.title, systemImage: skinRaw == skin.rawValue ? "checkmark.circle.fill" : "circle")
+                                    }
+                                }
+                            }
                         } label: { Label("更多", systemImage: "ellipsis.circle") }
                             .menuStyle(.borderlessButton).fixedSize()
                         if app.aiService.configured {
                             AIEntryButton(browser: browser, app: app, review: $aiReview, preparing: $preparingAI)
                         }
                 }.controlSize(.regular).padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color(red: 0.045, green: 0.07, blue: 0.115))
+                    .background(theme.actionBar)
                 Divider()
                 Group {
                     if let error = browser.error {
@@ -249,7 +275,7 @@ struct BrowserView: View {
                     Text("可用 \(bytesLabel(browser.freeBytes))").foregroundStyle(.secondary)
                     if browser.mode == .icons { Slider(value: $browser.iconSize, in: 32...112).frame(width: 75).help("图标大小") }
                 }.font(.caption).padding(10)
-            }.frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color(red: 0.035, green: 0.055, blue: 0.09))
+            }.frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(theme.canvas)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { reloadVolumes(); forwardRevealError(browser.revealError) }
@@ -262,10 +288,10 @@ struct BrowserView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reloadVolumes(); browser.refresh() }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor, lineWidth: 3).padding(8)
+                RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.accent, lineWidth: 3).padding(8)
                     .transition(.opacity)
                     .overlay(alignment: .top) {
-                        Text("松开后定位文件或文件夹，不会开始拷贝")
+                        Text("松开后打开文件夹，或定位文件，不会开始拷贝")
                             .font(.callout.weight(.semibold)).padding(10).background(.regularMaterial, in: Capsule()).padding(18)
                     }.allowsHitTesting(false)
             }

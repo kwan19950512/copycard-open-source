@@ -68,6 +68,7 @@ struct AIReviewView: View {
                 }
             } else { Spacer() }
         }.padding(20).frame(width: 880, height: 760)
+            .themedRoot()
             .onChange(of: model.groups) { _, _ in model.invalidatePreview() }
             .onDisappear { model.requestTask?.cancel() }
     }

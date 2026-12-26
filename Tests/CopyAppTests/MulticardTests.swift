@@ -163,10 +163,11 @@ final class MulticardTests: XCTestCase {
         let folder = root.appendingPathComponent("cardA")
         let browser = BrowserModel(location: root.appendingPathComponent("target"))
         try browser.revealDroppedFolders([folder])
-        for _ in 0..<150 where browser.revealedURL == nil { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(browser.location.resolvingSymlinksInPath().path, root.resolvingSymlinksInPath().path)
-        XCTAssertEqual(browser.selected.map { $0.resolvingSymlinksInPath().path }, [folder.resolvingSymlinksInPath().path])
-        XCTAssertEqual(browser.revealedURL?.resolvingSymlinksInPath().path, folder.resolvingSymlinksInPath().path)
+        for _ in 0..<150 where browser.items.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(browser.location.resolvingSymlinksInPath().path, folder.resolvingSymlinksInPath().path,
+                       "a single dropped folder opens inside the folder")
+        XCTAssertTrue(browser.selected.isEmpty, "opening the dropped folder must not select it")
+        XCTAssertNil(browser.revealedURL)
         try browser.revealDroppedFolders([folder, root.appendingPathComponent("cardB")])
         for _ in 0..<150 where browser.selected.count != 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(Set(browser.selected.map(\.lastPathComponent)), ["cardA", "cardB"])
@@ -200,15 +201,16 @@ final class MulticardTests: XCTestCase {
         XCTAssertTrue(browser.selected.isEmpty); XCTAssertNotNil(browser.revealError)
         XCTAssertThrowsError(try browser.revealDroppedFolders([file, root.appendingPathComponent("missing")]))
     }
-    @MainActor func testColumnSynchronizationDoesNotOpenProgrammaticallyRevealedFolder() async throws {
+    @MainActor func testColumnSynchronizationReflectsProgrammaticReveal() async throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
-        let folder = root.appendingPathComponent("cardA")
+        let note = root.appendingPathComponent("note.txt")
+        try Data("note".utf8).write(to: note)
         let browser = BrowserModel(location: root.appendingPathComponent("target"))
         browser.mode = .columns
-        try browser.revealDroppedFolders([folder])
-        for _ in 0..<150 where browser.revealedURL == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        try browser.revealDroppedFolders([note])
+        for _ in 0..<150 where browser.revealedURL?.lastPathComponent != "note.txt" { try await Task.sleep(nanoseconds: 10_000_000) }
         let revealed = try XCTUnwrap(browser.selected.first)
-        XCTAssertEqual(revealed.resolvingSymlinksInPath(), folder.resolvingSymlinksInPath())
+        XCTAssertEqual(revealed.resolvingSymlinksInPath(), note.resolvingSymlinksInPath())
         let revision = browser.interactionRevision
         browser.columnSelectionChanged([revealed], column: root, index: 0, items: browser.items)
         XCTAssertEqual(browser.location.standardizedFileURL, root.standardizedFileURL)

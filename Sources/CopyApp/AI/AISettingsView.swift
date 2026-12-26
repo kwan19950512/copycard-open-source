@@ -8,6 +8,7 @@ struct AISettingsView: View {
     @AppStorage("concurrencyLimit") private var limit = 2
     @AppStorage("allowSharedDevice") private var sharedDevice = false
     @AppStorage("showRecentLocations") private var showRecentLocations = false
+    @AppStorage("appSkin") private var appSkin = AppSkin.navy.rawValue
     @AppStorage("autoResumeInterrupted") private var autoResume = true
     @State private var showAdvanced = false
     var body: some View {
@@ -48,6 +49,11 @@ struct AISettingsView: View {
 
     private var interfaceSettings: some View {
         Form {
+            Picker("界面皮肤", selection: $appSkin) {
+                ForEach(AppSkin.allCases) { skin in Text(skin.title).tag(skin.rawValue) }
+            }.pickerStyle(.segmented)
+            Text((AppSkin.named(appSkin).subtitle) + "。切换立即生效，不影响正在进行的任务；主窗口「更多」菜单里也可以切。")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("在侧栏显示「最近位置」", isOn: $showRecentLocations)
             Text("默认关闭，减少侧栏干扰。关闭后仍会记录最近位置，重新开启即可看到；不会删除已有记录。")
                 .font(.caption).foregroundStyle(.secondary)

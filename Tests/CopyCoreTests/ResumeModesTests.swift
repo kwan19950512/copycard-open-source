@@ -189,6 +189,74 @@ final class ResumeModesTests: XCTestCase {
         try await q.closeSession()
     }
 
+    func testReverifyCompletedTaskAcceptsReplacedEmptyIndex() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let file = try fs.file("SONY/SONYCARD.IND", Data())
+        var manifest = try ManifestBuilder().build([SourceSelection(root: file)])
+        manifest.volumes = [testVolume(fs, devices: ["reader"])]
+        let job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        let entry = try XCTUnwrap(manifest.entries.first)
+        try await q.enqueue(job)
+        try await q.start(ids: [job.id])
+        let completed = try await finished(q, id: job.id)
+        XCTAssertEqual(completed.state, .completed)
+        XCTAssertEqual(completed.results[entry.id]?.status, .copiedVerified)
+
+        try FileManager.default.moveItem(at: file, to: fs.root.appendingPathComponent("old-index"))
+        try Data().write(to: file)
+        XCTAssertNotEqual(try FileFingerprint.read(file).1.inode, entry.fingerprint.inode)
+        try await q.reverify(id: job.id)
+        let verified = try await finished(q, id: job.id)
+        XCTAssertEqual(verified.state, .completed)
+        XCTAssertEqual(verified.results[entry.id]?.status, .existingVerified)
+        try await q.closeSession()
+    }
+
+    func testSourceValidationRejectsMissingReclassifiedOrResizedEmptyFileAndReplacedMedia() async throws {
+        let fs = try TestFiles(), target = try fs.directory("target")
+        let file = try fs.file("source/index", Data())
+        let media = try fs.file("source/clip")
+        let manifest = try ManifestBuilder().build([SourceSelection(root: file), SourceSelection(root: media)])
+        let index = try XCTUnwrap(manifest.entries.first { $0.size == 0 })
+        let clip = try XCTUnwrap(manifest.entries.first { $0.size > 0 })
+        let engine = CopyEngine()
+        func assertRejected(_ entry: ManifestEntry, line: UInt = #line) async {
+            let result = await engine.copy(entry: entry, destination: target, algorithm: .xxh64)
+            XCTAssertEqual(result.status, .failed, line: line)
+        }
+        try FileManager.default.moveItem(at: file, to: fs.root.appendingPathComponent("old-index"))
+        await assertRejected(index)
+        try fs.directory("source/index")
+        await assertRejected(index)
+        try FileManager.default.moveItem(at: file, to: fs.root.appendingPathComponent("old-directory"))
+        try fs.file("source/index", Data([1]))
+        await assertRejected(index)
+        try FileManager.default.moveItem(at: media, to: fs.root.appendingPathComponent("old-clip"))
+        try fs.file("source/clip")
+        await assertRejected(clip)
+    }
+
+    func testReverifyReportsNewSourceFilesWithoutCopyingThem() async throws {
+        let fs = try TestFiles(), q = try queue(fs)
+        let root = try fs.directory("source/dir")
+        try fs.file("source/dir/a", Data("a".utf8))
+        var manifest = try ManifestBuilder().build([SourceSelection(root: root)])
+        manifest.volumes = [testVolume(fs, devices: ["reader"])]
+        let job = TransferJob(manifest: manifest, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        let entry = try XCTUnwrap(manifest.entries.first { $0.kind == .file })
+        try await q.enqueue(job); try await q.start(ids: [job.id])
+        let completed = try await finished(q, id: job.id)
+        XCTAssertEqual(completed.state, .completed)
+        _ = try fs.file("source/dir/b", Data("b".utf8))
+        try await q.reverify(id: job.id)
+        let reverified = try await finished(q, id: job.id)
+        XCTAssertEqual(reverified.state, .needsAttention)
+        XCTAssertTrue(reverified.message?.contains("来源新增了 1 项") == true, reverified.message ?? "")
+        XCTAssertEqual(reverified.results[entry.id]?.status, .existingVerified)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reverified.destination.appendingPathComponent("dir/b").path),
+                       "full reverify reports new source files but must not copy them")
+        try await q.closeSession()
+    }
     func testReverifyCompletedTaskDetectsChangedTargetAndAppendsReport() async throws {
         let fs = try TestFiles(), q = try queue(fs)
         let job = try testJob(fs)

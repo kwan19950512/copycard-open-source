@@ -6,10 +6,11 @@ import AppKit
 struct PendingCopyStrip: View {
     @ObservedObject var app: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     var body: some View {
         let sources = app.copiedSources
         HStack(spacing: 10) {
-            Image(systemName: "tray.and.arrow.down.fill").foregroundStyle(.orange)
+            Image(systemName: "tray.and.arrow.down.fill").foregroundStyle(theme.warning)
             Text(app.copiedBatches.count == 1 ? "待拷贝 · \(app.copiedBatches[0].title)" : "待拷贝").font(.callout.weight(.semibold)).lineLimit(1)
             Text("\(sources.count) 项 · \(bytesLabel(app.copiedBytes))").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             if app.copiedBatches.count > 1 {
@@ -35,6 +36,6 @@ struct PendingCopyStrip: View {
                 .help("只清空待拷贝选择，不删除任何文件")
         }
         .padding(.horizontal, 16).padding(.vertical, 9)
-        .background(Color(red: 0.055, green: 0.085, blue: 0.14))
+        .background(theme.queueHeader)
     }
 }

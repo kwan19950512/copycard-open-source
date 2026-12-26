@@ -7,6 +7,7 @@ struct TransferPreview: View {
     var compact: Bool = false
     @State private var showPaths = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     private var canStart: Bool { app.draftPreflight?.canStart == true && !app.preparing && !app.acceptingDraft }
 
     var body: some View {
@@ -19,15 +20,18 @@ struct TransferPreview: View {
                     .help("收起预览，不清空待拷贝选择")
             }
             if compact {
-                VStack(spacing: 4) {
-                    ForEach(app.draftJobs) { candidate in
-                        HStack {
-                            CompactRouteView(job: candidate)
-                            Spacer(minLength: 8)
-                            if app.draftJobs.count > 1 { Button("更换目标…") { app.changeDraftDestination(jobID: candidate.id) }.disabled(app.preparing || app.acceptingDraft) }
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(app.draftJobs) { candidate in
+                            HStack {
+                                CompactRouteView(job: candidate)
+                                Spacer(minLength: 8)
+                                if app.draftJobs.count > 1 { Button("更换目标…") { app.changeDraftDestination(jobID: candidate.id) }.disabled(app.preparing || app.acceptingDraft) }
+                            }
                         }
                     }
                 }
+                .frame(height: max(30, min(96, CGFloat(max(1, app.draftJobs.count)) * 28)))
             } else {
                 ScrollView {
                     VStack(spacing: 6) {
@@ -75,7 +79,7 @@ struct TransferPreview: View {
                 ProgressView("正在检查空间和路径…").controlSize(.small)
             } else {
                 HStack(spacing: 8) {
-                    Text("空间与路径检查没有完成。").font(.callout).foregroundStyle(.orange)
+                    Text("空间与路径检查没有完成。").font(.callout).foregroundStyle(theme.warning)
                     Button("重新检查") { app.recheckDraftSpace() }
                 }
             }
@@ -89,13 +93,13 @@ struct TransferPreview: View {
                     Spacer()
                     Button("排除上述 \(unsupported.count) 项，继续其他文件") { app.excludeUnsupportedFromDraft() }
                         .disabled(app.preparing || app.acceptingDraft)
-                }.padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                }.padding(8).background(theme.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: theme.smallRadius))
             }
             let excluded = app.draftJobs.flatMap { $0.excludedEntries ?? [] }
             if !excluded.isEmpty {
                 DisclosureGroup("已由你排除 \(excluded.count) 项：未复制、未校验") {
                     ScrollView { ForEach(excluded) { entry in Text(entry.relativePath).font(.caption).frame(maxWidth: .infinity, alignment: .leading) } }.frame(maxHeight: 70)
-                }.foregroundStyle(.orange)
+                }.foregroundStyle(theme.warning)
             }
             DisclosureGroup("最终目录（保留所选文件夹的外层名称）", isExpanded: $showPaths) {
                 ScrollView { LazyVStack(alignment: .leading) { ForEach(app.draftJobs.flatMap { $0.manifest.entries }) { Text($0.relativePath).font(.caption).textSelection(.enabled) } } }.frame(maxHeight: 100)
@@ -115,12 +119,12 @@ struct TransferPreview: View {
                     .menuStyle(.borderlessButton).fixedSize().help("更多开始方式")
                     .disabled(!canStart)
                 Button("开始拷贝并校验") { app.acceptDraft(start: true) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(NavyActionStyle(primary: true))
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(!canStart)
                     .help("开始复制并逐文件完整读回校验（⌘↩）")
             }
-        }.padding(compact ? 10 : 14).background(Color.accentColor.opacity(0.055))
+        }.padding(compact ? 10 : 14).background(theme.previewBackground)
             .animation(Motion.resolve(Motion.standard, reduceMotion: reduceMotion), value: app.draftPreflight?.checkedAt)
     }
 }
@@ -132,6 +136,7 @@ private struct SpaceStatusView: View {
     let destination: URL
     let app: AppModel
     let reduceMotion: Bool
+    @Environment(\.appTheme) private var theme
     @State private var showDetails = false
     private var hasWarning: Bool { !value.warnings.isEmpty }
     private var blocked: Bool { value.spaceShortfall > 0 || !value.blockers.isEmpty }
@@ -139,18 +144,18 @@ private struct SpaceStatusView: View {
         VStack(alignment: .leading, spacing: 4) {
             if !blocked && !hasWarning {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.success)
                     Text("\(destination.lastPathComponent) · 空间充足 · 完成后仍余 \(bytesLabel(value.projectedFree))").foregroundStyle(.secondary)
                 }.font(.callout)
             } else if value.spaceShortfall > 0 {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-                    Text("空间不足 · 还差 \(bytesLabel(value.spaceShortfall))（含其他任务预留与安全余量）").foregroundStyle(.red).fontWeight(.semibold)
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(theme.danger)
+                    Text("空间不足 · 还差 \(bytesLabel(value.spaceShortfall))（含其他任务预留与安全余量）").foregroundStyle(theme.danger).fontWeight(.semibold)
                 }.font(.callout)
             } else if hasWarning {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text("空间偏紧 · " + value.warnings.joined(separator: " ")).foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.warning)
+                    Text("空间偏紧 · " + value.warnings.joined(separator: " ")).foregroundStyle(theme.warning)
                 }.font(.callout)
             }
             if blocked || hasWarning || showDetails {
@@ -162,7 +167,7 @@ private struct SpaceStatusView: View {
                         Text("检查于 \(AppTime.minute(value.checkedAt)) · 完成后预计剩余 \(bytesLabel(value.projectedFree))")
                         if value.spaceShortfall > 0 {
                             Text("可用空间仍差 \(bytesLabel(value.spaceShortfall))；释放目标盘空间后请重新检查。")
-                                .foregroundStyle(.red).fontWeight(.semibold)
+                                .foregroundStyle(theme.danger).fontWeight(.semibold)
                             let releasable = value.reservedTasks.filter { $0.state == .paused || $0.state == .needsAttention }
                             if !value.reservedTasks.isEmpty {
                                 Text("占用预留的任务：" + value.reservedTasks.map { "\($0.name)（\($0.state.label)）" }.joined(separator: "、"))

@@ -18,6 +18,7 @@ struct FileListBrowser: View {
     var onNewFolder: () -> Void = {}
     @State private var sortOrder = [KeyPathComparator(\BrowserItem.name)]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
     var body: some View {
         let pendingPaths = app.pendingCopyPaths
         let dayTints = DayTintPalette(items: browser.items)
@@ -59,7 +60,7 @@ struct FileListBrowser: View {
                 }
             }
             .help("列表底色按修改日期分组：同一天的文件颜色相同，仅在有多个日期时显示")
-            .background(Color(red: 0.035, green: 0.055, blue: 0.09))
+            .background(theme.canvas)
             .contextMenu(forSelectionType: URL.self) { urls in
                 if urls.isEmpty {
                     Button("新建文件夹") { onNewFolder() }

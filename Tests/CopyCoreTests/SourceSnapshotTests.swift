@@ -2,6 +2,133 @@ import XCTest
 @testable import CopyCore
 
 final class SourceSnapshotTests: XCTestCase {
+    func testCaseMatchingUsesBothManifestsAndRespectsNestedSensitiveVolumes() throws {
+        let fs = try TestFiles()
+        var card = testVolume(fs)
+        card.caseSensitive = false
+        var sensitive = testVolume(fs, id: "sensitive")
+        sensitive.root = fs.root.appendingPathComponent("nested")
+        let file = try fs.file("private/DATABASE/index")
+        var original = try ManifestBuilder().build([SourceSelection(root: file)])
+        original.volumes = [card]
+        original.entries[0].relativePath = "private/DATABASE/index"
+        var scanned = original
+        scanned.volumes = []
+        scanned.entries[0].id = UUID()
+        scanned.entries[0].sourceURL = fs.root.appendingPathComponent("PRIVATE/DATABASE/index")
+        scanned.entries[0].relativePath = "PRIVATE/DATABASE/index"
+        for (before, after) in [(original, scanned), (scanned, original)] {
+            XCTAssertTrue(SourceSnapshot.diff(original: before, current: after, excluded: []).isEmpty)
+            let job = TransferJob(manifest: before, destination: fs.root, destinationVolume: testVolume(fs))
+            let plan = try RescanPlan(job: job, scanned: after)
+            XCTAssertTrue(plan.added.isEmpty && plan.removed.isEmpty && plan.changed.isEmpty)
+            XCTAssertEqual(plan.manifest.entries.first?.id, before.entries[0].id)
+            XCTAssertEqual(plan.manifest.entries.first?.relativePath, before.entries[0].relativePath)
+        }
+        original.volumes.append(sensitive)
+        original.entries[0].sourceURL = sensitive.root.appendingPathComponent(original.entries[0].relativePath)
+        scanned.entries[0].sourceURL = sensitive.root.appendingPathComponent(scanned.entries[0].relativePath)
+        let diff = SourceSnapshot.diff(original: original, current: scanned, excluded: [])
+        XCTAssertEqual(diff.removed, ["private/DATABASE/index"])
+        XCTAssertEqual(diff.added, ["PRIVATE/DATABASE/index"])
+    }
+
+    func testRescanNewEntryInheritsCaseRenamedParentSpelling() throws {
+        let fs = try TestFiles()
+        var card = testVolume(fs)
+        card.caseSensitive = false
+        _ = try fs.file("private/DATABASE/a", Data("a".utf8))
+        var original = try ManifestBuilder().build([SourceSelection(root: try fs.directory("private"))])
+        original.volumes = [card]
+        let lowerDir = fs.root.appendingPathComponent("private").path
+        let upperDir = fs.root.appendingPathComponent("PRIVATE").path
+        var scanned = original
+        for i in scanned.entries.indices {
+            scanned.entries[i].id = UUID()
+            let oldPath = scanned.entries[i].sourceURL.path
+            if oldPath.hasPrefix(lowerDir) {
+                scanned.entries[i].sourceURL = URL(fileURLWithPath: upperDir + oldPath.dropFirst(lowerDir.count))
+            }
+            scanned.entries[i].relativePath = scanned.entries[i].relativePath.replacingOccurrences(of: "private", with: "PRIVATE")
+        }
+        // Simulate `private/DATABASE/b` being new while the parent directory was only case-renamed.
+        var newB = try XCTUnwrap(original.entries.first { $0.kind == .file && $0.relativePath.hasSuffix("/a") })
+        newB.id = UUID(); newB.relativePath = "PRIVATE/DATABASE/b"; newB.sourceURL = URL(fileURLWithPath: upperDir + "/DATABASE/b")
+        scanned.entries.append(newB)
+        let job = TransferJob(manifest: original, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        let plan = try RescanPlan(job: job, scanned: scanned)
+        XCTAssertTrue(plan.removed.isEmpty)
+        XCTAssertTrue(plan.changed.isEmpty)
+        XCTAssertFalse(plan.added.isEmpty)
+        let paths = plan.manifest.entries.map(\.relativePath)
+        XCTAssertTrue(paths.contains("private/DATABASE/b"), "\(paths)")
+        XCTAssertFalse(paths.contains { $0.hasPrefix("PRIVATE/") }, "new entries must inherit the confirmed parent spelling: \(paths)")
+    }
+    func testRescanKeepsSameNamedRootsSeparateWhenCanonicalizingCase() throws {
+        let fs = try TestFiles()
+        var card = testVolume(fs)
+        card.caseSensitive = false
+        _ = try fs.file("A/private/a", Data("a".utf8))
+        _ = try fs.file("B/PRIVATE/b", Data("b".utf8))
+        let rootA = try fs.directory("A/private"), rootB = try fs.directory("B/PRIVATE")
+        var original = try ManifestBuilder().build([SourceSelection(root: rootA), SourceSelection(root: rootB)])
+        original.volumes = [card]
+        // Keep URLs in the same raw spelling as the volume root (tests should not depend on /var symlink forms).
+        let baseA = fs.root.appendingPathComponent("A/private").path
+        let upperA = fs.root.appendingPathComponent("A/PRIVATE").path
+        let baseB = fs.root.appendingPathComponent("B/PRIVATE").path
+        for i in original.entries.indices {
+            let rel = original.entries[i].relativePath
+            if rel == "private" || rel.hasPrefix("private/") {
+                original.entries[i].sourceURL = URL(fileURLWithPath: baseA + String(rel.dropFirst("private".count)))
+            } else if rel == "PRIVATE" || rel.hasPrefix("PRIVATE/") {
+                original.entries[i].sourceURL = URL(fileURLWithPath: baseB + String(rel.dropFirst("PRIVATE".count)))
+            }
+        }
+        let fileA = try XCTUnwrap(original.entries.first { $0.kind == .file && $0.relativePath == "private/a" })
+        var scanned = original
+        for i in scanned.entries.indices where scanned.entries[i].relativePath == "private" || scanned.entries[i].relativePath.hasPrefix("private/") {
+            scanned.entries[i].id = UUID()
+            scanned.entries[i].sourceURL = URL(fileURLWithPath: scanned.entries[i].sourceURL.path.replacingOccurrences(of: baseA, with: upperA))
+            scanned.entries[i].relativePath = "PRIVATE" + scanned.entries[i].relativePath.dropFirst("private".count)
+        }
+        var newC = fileA
+        newC.id = UUID(); newC.relativePath = "PRIVATE/c"; newC.sourceURL = URL(fileURLWithPath: upperA + "/c")
+        scanned.entries.append(newC)
+        let job = TransferJob(manifest: original, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        let plan = try RescanPlan(job: job, scanned: scanned)
+        XCTAssertTrue(plan.removed.isEmpty); XCTAssertTrue(plan.changed.isEmpty)
+        let paths = plan.manifest.entries.map(\.relativePath)
+        XCTAssertTrue(paths.contains("private/c"), "\(paths)")
+        XCTAssertFalse(paths.contains("PRIVATE/c"), "A's new file must not inherit B's directory spelling: \(paths)")
+        XCTAssertTrue(paths.contains("PRIVATE/b"), "\(paths)")
+    }
+    func testRescanAndSnapshotIgnoreOnlyDirectoryAndEmptyFileIdentityChanges() throws {
+        let fs = try TestFiles(), source = try fs.directory("SONY")
+        try fs.file("SONY/SONYCARD.IND", Data())
+        try fs.file("SONY/clip.mp4")
+        let original = try ManifestBuilder().build([SourceSelection(root: source)])
+        var scanned = original
+        scanned.entries = original.entries.map { entry in
+            var updated = entry
+            updated.id = UUID()
+            updated.fingerprint.inode &+= 1
+            return updated
+        }
+        let diff = SourceSnapshot.diff(original: original, current: scanned, excluded: [])
+        XCTAssertEqual(diff.changed, ["SONY/clip.mp4"])
+        let job = TransferJob(manifest: original, destination: try fs.directory("target"), destinationVolume: testVolume(fs))
+        let plan = try RescanPlan(job: job, scanned: scanned)
+        XCTAssertEqual(plan.changed, ["SONY/clip.mp4"])
+        for (before, after) in zip(original.entries, plan.manifest.entries) {
+            XCTAssertEqual(before.id == after.id, before.relativePath != "SONY/clip.mp4")
+        }
+        let index = try XCTUnwrap(scanned.entries.firstIndex { $0.relativePath == "SONY/SONYCARD.IND" })
+        scanned.entries[index].kind = .directory
+        XCTAssertEqual(SourceSnapshot.diff(original: original, current: scanned, excluded: []).changed,
+                       ["SONY/SONYCARD.IND", "SONY/clip.mp4"])
+    }
+
     func testDetectsNewDeletedAndModifiedFiles() throws {
         let fs = try TestFiles(), source = try fs.directory("source")
         let file = try fs.file("source/a", Data("a".utf8))

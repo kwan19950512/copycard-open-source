@@ -211,13 +211,19 @@ public struct CopyEngine {
         return FileFingerprint.from(info)
     }
     private func validateSource(_ fd: Int32, _ entry: ManifestEntry) throws {
-        guard try fingerprint(fd) == entry.fingerprint, try FileFingerprint.read(entry.sourceURL).1 == entry.fingerprint else {
+        let opened = try fingerprint(fd)
+        let (kind, current) = try FileFingerprint.read(entry.sourceURL)
+        // A remounted card can assign a new inode to an empty index. Still bind the path to the open file.
+        guard kind == .file, current == opened,
+              opened == entry.fingerprint || (entry.fingerprint.size == 0 && opened.size == 0) else {
             throw CopyProblem.invalid("来源文件在选择后发生变化，请重新选择")
         }
     }
     private func validateSourceDirectory(_ entry: ManifestEntry) throws {
-        let (kind, value) = try FileFingerprint.read(entry.sourceURL)
-        guard kind == .directory, value.device == entry.fingerprint.device, value.inode == entry.fingerprint.inode else {
+        // Directory inode/mtime can change across ExFAT remounts; each child file is validated
+        // individually, so requiring the source path to still be a directory is the honest check.
+        let (kind, _) = try FileFingerprint.read(entry.sourceURL)
+        guard kind == .directory else {
             throw CopyProblem.invalid("来源目录已丢失或被替换，请重新选择")
         }
     }
